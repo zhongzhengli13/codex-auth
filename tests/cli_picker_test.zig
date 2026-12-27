@@ -468,6 +468,34 @@ test "Scenario: Given a Cyrillic account label when rendering live rows then tru
     try std.testing.expect(std.mem.find(u8, output, "Раб.") != null);
 }
 
+test "list sorting invalidates live rows at the earliest upcoming quota reset" {
+    const gpa = std.testing.allocator;
+    var reg = makeTestRegistry();
+    defer reg.deinit(gpa);
+    try appendTestAccount(gpa, &reg, "u::a", "a@example.com", "", .plus);
+    try appendTestAccount(gpa, &reg, "u::b", "b@example.com", "", .plus);
+    const now = live_tui.nowSecond();
+    for (reg.accounts.items, 0..) |*rec, i| {
+        rec.last_usage = .{
+            .primary = .{ .used_percent = 50, .window_minutes = 300, .resets_at = if (i == 0) now - 1 else now + 300 },
+            .secondary = .{ .used_percent = 10, .window_minutes = 10080, .resets_at = if (i == 0) now + 200 else now + 100 },
+            .credits = null,
+            .plan_type = null,
+        };
+    }
+    var cache: live_tui.RowsCache = .{ .sort = cli.types.ListSort.init(.@"weekly-reset") };
+    defer cache.deinit(gpa);
+    cache.rows = try cli.rows.buildListRows(gpa, &reg, null, cache.sort);
+    try std.testing.expect(!cache.resetDue(now + 99));
+    try std.testing.expect(cache.resetDue(now + 100));
+    cache.invalidate(gpa);
+    try std.testing.expect(!cache.resetDue(now + 100));
+    reg.accounts.items[1].last_usage.?.secondary.?.resets_at = now - 1;
+    cache.rows = try cli.rows.buildListRows(gpa, &reg, null, cache.sort);
+    try std.testing.expect(!cache.resetDue(now + 100));
+    try std.testing.expect(cache.resetDue(now + 200));
+}
+
 test "Scenario: Given a narrow live viewport when rendering then the account column truncates instead of wrapping" {
     const gpa = std.testing.allocator;
     var reg = makeTestRegistry();

@@ -416,7 +416,7 @@ pub fn viewAccountsWithLiveUpdates(
 
         const now_second = live_tui.nowSecond();
         const now_minute = @divTrunc(now_second, 60);
-        if (now_minute != last_rows_minute) {
+        if (now_minute != last_rows_minute or rows_cache.resetDue(now_second)) {
             try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
             last_rows_minute = now_minute;
         }

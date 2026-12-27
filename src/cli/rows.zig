@@ -42,6 +42,7 @@ pub const SwitchRows = struct {
     items: []SwitchRow,
     selectable_row_indices: []usize,
     widths: SwitchWidths,
+    next_reset_at: i64 = std.math.maxInt(i64),
 
     pub fn deinit(self: *SwitchRows, allocator: std.mem.Allocator) void {
         for (self.items) |*row| row.deinit(allocator);
@@ -124,12 +125,20 @@ pub fn buildListRows(
         .rate_week = "WEEKLY".len,
         .last = "LAST".len,
     };
+    var next_reset_at: i64 = std.math.maxInt(i64);
     for (display.rows, 0..) |display_row, i| {
         if (display_row.account_index) |account_idx| {
             const rec = reg.accounts.items[account_idx];
             const plan = display_rows.displayPlan(&rec);
             const rate_5h = registry.resolveRateWindow(rec.last_usage, 300, true);
             const rate_week = registry.resolveRateWindow(rec.last_usage, 10080, false);
+            // A reset changes both the stale marker and the sort position
+            // even when no new usage snapshot arrives.
+            for ([_]?registry.RateLimitWindow{ rate_5h, rate_week }) |maybe_window| {
+                const window = maybe_window orelse continue;
+                const reset = window.resets_at orelse continue;
+                if (reset > now) next_reset_at = @min(next_reset_at, reset);
+            }
             const usage_override = usageOverrideForAccount(usage_overrides, account_idx);
             const rate_5h_str = try usageCellTextAlloc(allocator, rate_5h, usage_override);
             const rate_week_str = try usageCellTextAlloc(allocator, rate_week, usage_override);
@@ -174,6 +183,7 @@ pub fn buildListRows(
         .items = rows,
         .selectable_row_indices = try allocator.dupe(usize, display.selectable_row_indices),
         .widths = widths,
+        .next_reset_at = next_reset_at,
     };
 }
 
