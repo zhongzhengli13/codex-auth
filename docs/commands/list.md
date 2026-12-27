@@ -9,7 +9,9 @@ codex-auth list --live
 codex-auth list --api
 codex-auth list --skip-api
 codex-auth list --json
-codex-auth list --sort reset
+codex-auth list --sort weekly-reset
+codex-auth list --sort 5h --asc --json
+codex-auth list --live --sort 5h-reset
 ```
 
 ## Behavior
@@ -17,9 +19,7 @@ codex-auth list --sort reset
 - Lists stored accounts from `registry.json`.
 - Syncs the current `auth.json` into the registry before rendering when the current auth file is parseable.
 - Shows selectable row numbers using the same ordering as `switch` and `remove`.
-- Groups rows by email when the same email owns multiple account snapshots.
-- `--sort reset` orders accounts by the earliest upcoming reset of either displayed usage window, based on the available usage snapshot. Accounts with no upcoming reset follow the dated rows. Ties keep the default order.
-- Reset-sorted tables show the email on each row so accounts can be interleaved across email groups. Table and JSON numbers keep their default meaning for `switch` and `remove`. The option works with `--json` and is incompatible with `--live`.
+- By default, accounts sharing an email appear under a group header. Sorted lists show the email on each row.
 - Non-live output shows `ACCOUNT`, `PLAN`, `PLAN EXP`, `CREDITS`, `RESETS`, `5H`, `WEEKLY`, `TOKEN EXPIRE`, and `LAST`.
   The deferred `PLAN EXP`, `LAST`, and `TOKEN EXPIRE` columns appear only when the terminal is wide enough, in that order.
 
@@ -44,6 +44,34 @@ codex-auth list --sort reset
   details may be cached.
 - `--json` emits one machine-readable JSON document and cannot be combined with `--live`.
 
+## Sorting
+
+Use `--sort <key>` or `--sort=<key>` in the table, JSON, or live view.
+Choose one key and optionally override its default direction with `--asc` or `--desc`.
+
+| Key | Default order |
+| --- | --- |
+| `account`, `plan` | Default account order or alphabetical plan label, ascending |
+| `plan-exp`, `token-exp` | Soonest future subscription or token expiry first |
+| `credits`, `resets` | Highest credit balance or available reset count first |
+| `5h`, `weekly` | Most remaining quota in that window first |
+| `5h-reset`, `weekly-reset` | Soonest upcoming reset of that window first |
+| `last` | Most recent stored usage update first |
+
+Ties retain default account order. Missing, invalid and elapsed values follow
+valid values in both directions. A quota window needs a future reset time and
+the matching duration. An API error may replace the displayed value while
+sorting still uses the cached snapshot. Numbers keep their default meaning for
+`switch` and `remove`, including in [JSON](../json-api.md).
+Sorting applies to one invocation.
+
+In `--live`, press `s` to cycle keys, `r` to reverse direction and `0` to
+restore the grouped view. Press `5` or `w` to select 5-hour or weekly quota.
+Press the same key again to sort by that window's reset time. The footer
+identifies the sort even when a narrow terminal clips reset times. The cursor
+follows the selected account across refreshes. Close the credits rail to
+change the sort.
+
 ## Live Reset Credits
 
 - With `--live`, `j` / `k` move the account-row cursor and `Enter` opens the reset-credit rail for that row. The cursor starts on the active account's row (falling back to the first data row), matching the switch/remove pickers, and group header rows are never cursor targets, so the rail always lands on an account row. The footer and cursor styling follow the shared rules in [style.md](../../style.md).
@@ -60,7 +88,7 @@ When local-only refresh is active, only the active account can be updated from l
 
 ## Output Notes
 
-- Singleton rows with aliases render as `alias(email)`.
+- Singleton and sorted rows with aliases render as `alias(email)`.
 - Singleton rows with both alias and account name render as `alias(account name, email)`.
 - Grouped rows keep the shared email in the header; child rows with both alias and account name render as `alias(account name)`.
 - Usage cells show the last measured remaining percent, plus the reset time

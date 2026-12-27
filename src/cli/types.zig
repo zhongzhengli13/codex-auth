@@ -4,11 +4,47 @@ pub const ApiMode = enum {
     skip_api,
 };
 
+pub const SortKey = enum {
+    account,
+    plan,
+    @"plan-exp",
+    credits,
+    resets,
+    @"5h",
+    weekly,
+    @"5h-reset",
+    @"weekly-reset",
+    @"token-exp",
+    last,
+
+    pub fn defaultDirection(self: SortKey) SortDirection {
+        return switch (self) {
+            .credits, .resets, .@"5h", .weekly, .last => .desc,
+            else => .asc,
+        };
+    }
+};
+
+pub const SortDirection = enum { asc, desc };
+
+pub const ListSort = struct {
+    key: SortKey,
+    direction: SortDirection,
+
+    pub fn init(key: SortKey) ListSort {
+        return .{ .key = key, .direction = key.defaultDirection() };
+    }
+
+    pub fn reverse(self: *ListSort) void {
+        self.direction = if (self.direction == .asc) .desc else .asc;
+    }
+};
+
 pub const ListOptions = struct {
     live: bool = false,
     api_mode: ApiMode = .default,
     active_only: bool = false,
-    sort_by_reset: bool = false,
+    sort: ?ListSort = null,
     json: bool = false,
 };
 pub const LoginOptions = struct {

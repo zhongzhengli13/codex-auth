@@ -9,17 +9,23 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     }
 
     var opts: types.ListOptions = .{};
+    var direction: ?types.SortDirection = null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = std.mem.sliceTo(args[i], 0);
         const inline_sort = common.inlineFlagValue(arg, "--sort");
         if (std.mem.eql(u8, arg, "--sort") or inline_sort != null) {
-            if (opts.sort_by_reset) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--sort` for `list`.", .{});
+            if (opts.sort != null) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--sort` for `list`.", .{});
             if (inline_sort == null) i += 1;
-            if (i == args.len or !std.mem.eql(u8, inline_sort orelse args[i], "reset")) {
-                return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires the value `reset` for `list`.", .{});
-            }
-            opts.sort_by_reset = true;
+            const value = inline_sort orelse if (i < args.len) std.mem.sliceTo(args[i], 0) else "";
+            const key = std.meta.stringToEnum(types.SortKey, value) orelse
+                return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires a valid sort key. See `codex-auth list --help`.", .{});
+            opts.sort = types.ListSort.init(key);
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--asc") or std.mem.eql(u8, arg, "--desc")) {
+            if (direction != null) return common.usageErrorResultWithJson(allocator, .list, json_requested, "specify only one of `--asc` and `--desc`.", .{});
+            direction = if (std.mem.eql(u8, arg, "--asc")) .asc else .desc;
             continue;
         }
         if (std.mem.eql(u8, arg, "--live")) {
@@ -60,8 +66,10 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     if (opts.live and opts.json) {
         return common.usageErrorResultWithJson(allocator, .list, true, "`--live` cannot be combined with `--json`.", .{});
     }
-    if (opts.live and opts.sort_by_reset) {
-        return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` cannot be combined with `--live`.", .{});
+    if (direction) |dir| {
+        if (opts.sort) |*sort| {
+            sort.direction = dir;
+        } else return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--asc` and `--desc` require `--sort`.", .{});
     }
     return .{ .command = .{ .list = opts } };
 }

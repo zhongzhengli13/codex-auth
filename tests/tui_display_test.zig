@@ -1,4 +1,5 @@
 const std = @import("std");
+const types = @import("codex_auth").cli.types;
 const display_rows = @import("codex_auth").tui.display;
 const registry = @import("codex_auth").registry;
 
@@ -296,9 +297,10 @@ test "list reset sort keeps account numbers while ordering upcoming resets" {
     try appendAccount(gpa, &reg, "user-b::acct-c", "b@example.com", "tie", .plus);
     try appendAccount(gpa, &reg, "user-c::acct-d", "c@example.com", "missing", .plus);
     try appendAccount(gpa, &reg, "user-d::acct-e", "d@example.com", "elapsed", .plus);
+    reg.accounts.items[0].account_name = try gpa.dupe(u8, "Acme");
     reg.accounts.items[0].last_usage = .{
         .primary = .{ .used_percent = 50, .window_minutes = 300, .resets_at = 200 },
-        .secondary = null,
+        .secondary = .{ .used_percent = 10, .window_minutes = 10080, .resets_at = 500 },
         .credits = null,
         .plan_type = null,
     };
@@ -321,7 +323,7 @@ test "list reset sort keeps account numbers while ordering upcoming resets" {
         .plan_type = null,
     };
 
-    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .reset = 100 });
+    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly-reset", .direction = .asc }, .now = 100 });
     defer display.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 5), display.rows.len);
     try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4 }, display.selectable_row_indices);
@@ -329,15 +331,83 @@ test "list reset sort keeps account numbers while ordering upcoming resets" {
         try std.testing.expectEqual(expected_number, row.number);
         try std.testing.expectEqual(@as(u8, 0), row.depth);
     }
-    try std.testing.expectEqualStrings("soon (a@example.com)", display.rows[0].account_cell);
-    try std.testing.expectEqualStrings("late (a@example.com)", display.rows[2].account_cell);
+    try std.testing.expectEqualStrings("soon(a@example.com)", display.rows[0].account_cell);
+    try std.testing.expectEqualStrings("late(Acme, a@example.com)", display.rows[2].account_cell);
 
     const results = @import("codex_auth").workflows.results;
-    var result = try results.buildListResultWithOrder(gpa, &reg, null, .{ .reset = 100 });
+    var result = try results.buildListResultWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly-reset", .direction = .asc }, .now = 100 });
     defer result.deinit(gpa);
     try std.testing.expectEqual(display.rows.len, result.accounts.len);
     for (result.accounts, display.rows) |account, row| {
         try std.testing.expectEqual(row.number, account.number);
         try std.testing.expectEqualStrings(reg.accounts.items[row.account_index.?].account_key, account.account_key);
     }
+}
+
+fn expectOrder(reg: *const registry.Registry, key: types.SortKey, direction: types.SortDirection, numbers: []const usize) !void {
+    var display = try display_rows.buildDisplayRowsWithOrder(std.testing.allocator, reg, null, .{ .sort = .{ .key = key, .direction = direction }, .now = 100 });
+    defer display.deinit(std.testing.allocator);
+    try std.testing.expectEqual(numbers.len, display.rows.len);
+    for (display.rows, numbers) |row, number| try std.testing.expectEqual(number, row.number);
+}
+
+test "list sorting keeps stale, invalid and missing values last in both directions" {
+    const gpa = std.testing.allocator;
+    var reg = makeRegistry();
+    defer reg.deinit(gpa);
+    try appendAccount(gpa, &reg, "a::1", "a@example.com", "", .plus);
+    try appendAccount(gpa, &reg, "b::2", "b@example.com", "", .business);
+    try appendAccount(gpa, &reg, "c::3", "c@example.com", "", .plus);
+    try appendAccount(gpa, &reg, "d::4", "d@example.com", "", .plus);
+
+    for (reg.accounts.items[0..3], 0..) |*rec, i| {
+        const five = [_]i64{ 300, 150, 100 };
+        const week = [_]i64{ 500, 600, 0 };
+        const balances = [_][]const u8{ "9.9", "10.1", "NaN" };
+        rec.last_usage = .{
+            .primary = .{ .used_percent = if (i == 1) 80 else 10, .window_minutes = 300, .resets_at = five[i] },
+            .secondary = .{ .used_percent = if (i == 1) 5 else 60, .window_minutes = 10080, .resets_at = week[i] },
+            .credits = .{ .has_credits = true, .unlimited = false, .balance = try gpa.dupe(u8, balances[i]) },
+            .reset_credits = if (i == 0) 0 else if (i == 1) 2 else null,
+            .plan_type = null,
+        };
+        rec.plan_expires_at = week[i];
+        rec.access_token_expires_at = five[i];
+        rec.last_usage_at = if (i == 0) 60 else if (i == 1) 90 else 110;
+    }
+    for ([_]types.SortKey{ .@"weekly-reset", .@"plan-exp" }) |key| {
+        try expectOrder(&reg, key, .asc, &.{ 1, 2, 3, 4 });
+        try expectOrder(&reg, key, .desc, &.{ 2, 1, 3, 4 });
+    }
+    try expectOrder(&reg, .@"5h", .desc, &.{ 1, 2, 3, 4 });
+    try expectOrder(&reg, .@"5h", .asc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .weekly, .desc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .@"5h-reset", .asc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .@"token-exp", .desc, &.{ 1, 2, 3, 4 });
+    try expectOrder(&reg, .credits, .desc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .credits, .asc, &.{ 1, 2, 3, 4 });
+    reg.accounts.items[0].last_usage.?.credits.?.unlimited = true;
+    try expectOrder(&reg, .credits, .desc, &.{ 1, 2, 3, 4 });
+    reg.accounts.items[0].last_usage.?.primary.?.window_minutes = 10080;
+    try expectOrder(&reg, .@"5h-reset", .desc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .resets, .desc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .last, .desc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .plan, .asc, &.{ 2, 1, 3, 4 });
+    try expectOrder(&reg, .account, .desc, &.{ 4, 3, 2, 1 });
+    reg.accounts.items[1].plan = .unknown;
+    try expectOrder(&reg, .plan, .desc, &.{ 1, 3, 4, 2 });
+}
+
+test "list sorting keeps grouped fallback ordinals and masked API keys" {
+    const gpa = std.testing.allocator;
+    var reg = makeRegistry();
+    defer reg.deinit(gpa);
+    try appendAccount(gpa, &reg, "u::1", "a@example.com", "", .business);
+    try appendAccount(gpa, &reg, "u::2", "a@example.com", "", .business);
+    try appendApiKeyAccount(gpa, &reg, "apikey::one::abcde123456789", "a@example.com");
+    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .account, .direction = .asc } });
+    defer display.deinit(gpa);
+    try std.testing.expectEqualStrings("Business #1(a@example.com)", display.rows[0].account_cell);
+    try std.testing.expectEqualStrings("Business #2(a@example.com)", display.rows[1].account_cell);
+    try std.testing.expectEqualStrings("sk-abcde***6789(a@example.com)", display.rows[2].account_cell);
 }

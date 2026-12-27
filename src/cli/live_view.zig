@@ -1,4 +1,5 @@
 const std = @import("std");
+const types = @import("types.zig");
 const app_runtime = @import("../core/runtime.zig");
 const builtin = @import("builtin");
 const terminal_color = @import("../terminal/color.zig");
@@ -307,12 +308,29 @@ pub fn selectAccountWithLiveUpdates(
     }
 }
 
+// Capture the identity while the old registry still owns the account key.
+// Refreshes and sorting can move a row underneath the reset-credit rail.
+fn rememberListCursor(
+    allocator: std.mem.Allocator,
+    cache: *live_tui.RowsCache,
+    reg: *const registry.Registry,
+    cursor: usize,
+    anchor: *?[]u8,
+) !void {
+    const rows = cache.rows orelse return;
+    defer cache.invalidate(allocator);
+    const idx = render.liveRowIndexForDataIndex(rows.items, reg.accounts.items.len, cursor) orelse return;
+    const key = reg.accounts.items[rows.items[idx].account_index.?].account_key;
+    anchor.* = try allocator.dupe(u8, key);
+}
+
 pub fn viewAccountsWithLiveUpdates(
     allocator: std.mem.Allocator,
     transport: transport_mod.Transport,
     usage_fetcher: api_usage.FetchForAuthPathDetailedFn,
     initial_display: OwnedSwitchSelectionDisplay,
     controller: SwitchLiveController,
+    initial_sort: ?types.ListSort,
 ) !void {
     var current_display = initial_display;
     defer current_display.deinit(allocator);
@@ -327,8 +345,10 @@ pub fn viewAccountsWithLiveUpdates(
     var rendered_row_count: usize = current_display.reg.accounts.items.len;
     var needs_render = true;
     var last_render_second: i64 = -1;
-    var last_rows_minute: i64 = -1;
-    var rows_cache: live_tui.RowsCache = .{};
+    var last_rows_minute: i64 = @divTrunc(live_tui.nowSecond(), 60);
+    var rows_cache: live_tui.RowsCache = .{ .sort = initial_sort };
+    var anchor: ?[]u8 = null;
+    defer if (anchor) |key| allocator.free(key);
     defer rows_cache.deinit(allocator);
     var frame: std.Io.Writer.Allocating = .init(allocator);
     defer frame.deinit();
@@ -374,10 +394,14 @@ pub fn viewAccountsWithLiveUpdates(
 
     while (true) {
         if (try controller.maybe_take_updated_display(controller.context)) |updated| {
+            var replacement = updated;
+            rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor) catch |err| {
+                replacement.deinit(allocator);
+                return err;
+            };
             current_display.deinit(allocator);
-            current_display = updated;
+            current_display = replacement;
             needs_render = true;
-            rows_cache.invalidate(allocator);
             // A display update reloads the true card list, so everything
             // anchored to the previous render is rebuilt: the armed
             // confirmation, the outcome line, and the spent ghosts all go.
@@ -393,11 +417,20 @@ pub fn viewAccountsWithLiveUpdates(
         const now_second = live_tui.nowSecond();
         const now_minute = @divTrunc(now_second, 60);
         if (now_minute != last_rows_minute) {
-            rows_cache.invalidate(allocator);
+            try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
             last_rows_minute = now_minute;
         }
         if (needs_render or now_second != last_render_second) {
             const rows = try rows_cache.ensure(allocator, current_display.borrowed());
+            if (anchor) |key| {
+                defer allocator.free(key);
+                anchor = null;
+                const index = render.liveDataIndexForAccountKey(rows.items, &current_display.reg, key);
+                if (index == null) credit_selection.close(allocator);
+                follow_row_cursor = follow_row_cursor or index != credit_selection.row_cursor;
+                credit_selection.row_cursor = index orelse 0;
+                credit_selection.note_row = null;
+            }
             const list_index_width = indexWidth(rows.selectable_row_indices.len);
             body.clearRetainingCapacity();
             var styled_body = style.StyledWriter.init(&body.writer, use_color);
@@ -578,8 +611,11 @@ pub fn viewAccountsWithLiveUpdates(
 
             frame.clearRetainingCapacity();
             var styled_frame = style.StyledWriter.init(&frame.writer, use_color);
+            var sort_buf: [128]u8 = undefined;
             const footer_text = if (credit_selection.expanded)
                 tui_mod.listCreditsTuiFooterTextFor(is_windows, tui.terminalCols())
+            else if (rows_cache.sort) |sort|
+                try std.fmt.bufPrint(&sort_buf, "{s} {s} | s sort, r reverse, 0 clear, 5/w quota or reset, j/k row, Enter credits, q quit", .{ @tagName(sort.key), @tagName(sort.direction) })
             else
                 tui_mod.listTuiFooterTextFor(is_windows, tui.terminalCols());
             render.renderListBodyViewportWithFooter(
@@ -704,6 +740,9 @@ pub fn viewAccountsWithLiveUpdates(
                             },
                             .redraw => needs_render = true,
                             .enter => {
+                                // Another key in this batch can change the order before
+                                // the next frame restores the account under the cursor.
+                                if (anchor != null) continue;
                                 // Opening the rail is the account-row selection:
                                 // only rows with a consumable credit get one.
                                 const borrowed = current_display.borrowed();
@@ -741,6 +780,15 @@ pub fn viewAccountsWithLiveUpdates(
                                     }
                                     return;
                                 }
+                                if (!credit_selection.expanded and live_tui.applyListSortKey(&rows_cache.sort, ch)) {
+                                    try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
+                                    credit_selection.clearSelection(allocator);
+                                    rendered_identity.clear(allocator);
+                                    follow_row_cursor = true;
+                                    needs_render = true;
+                                    continue;
+                                }
+                                if (anchor != null) continue;
                                 if (ch == 'j') {
                                     credit_selection.moveRow(allocator, .down, data_row_count);
                                     rendered_identity.clear(allocator);
@@ -826,7 +874,7 @@ pub fn viewAccountsWithLiveUpdates(
                                         // disk before saving, so this cannot roll
                                         // back another account's newer snapshot.
                                         refreshAccountUsageAfterReset(allocator, usage_fetcher, &current_display.reg, codex_home, current.account_key);
-                                        rows_cache.invalidate(allocator);
+                                        try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
                                     },
                                     .no_credit => {
                                         if (!alreadyConsumed(consumed_ids.items, current.credit_id)) {

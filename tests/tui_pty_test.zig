@@ -300,6 +300,59 @@ fn seedAccounts(allocator: std.mem.Allocator, home_root: []const u8, count: usiz
     }
 }
 
+test "pty: list sorting keeps the cursor and selector on the same account" {
+    if (comptime !has_pty) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const project_root = try projectRootAlloc(gpa);
+    defer gpa.free(project_root);
+    try buildCliBinary(gpa, project_root);
+    const exe = try builtCliPathAlloc(gpa, project_root);
+    defer gpa.free(exe);
+
+    var tmp = fs.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(home);
+    const codex_home = try fs.path.join(gpa, &.{ home, ".codex" });
+    defer gpa.free(codex_home);
+    try tmp.dir.makePath(".codex");
+    try seedAccounts(gpa, home, 3);
+
+    const spawned = try spawnLiveList(gpa, exe, home, home, codex_home, &.{
+        .{ "WT_SESSION", "pty-test-session" },
+        .{ "NO_COLOR", "1" },
+    });
+    var session = spawned.session;
+    const master = spawned.master;
+    defer _ = close(master);
+    defer session.output.deinit(gpa);
+    defer if (!session.done) session.child.kill(fs.io());
+
+    try session.waitMarker(master, "user00@example.com");
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "s", 1));
+    try session.waitMarker(master, "account asc");
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "r", 1));
+    try session.waitMarker(master, "account desc");
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "w", 1));
+    try session.waitMarker(master, "weekly desc");
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "w", 1));
+    try session.waitMarker(master, "weekly-reset asc");
+    try std.testing.expectEqual(@as(isize, 2), std.c.write(master, "55", 2));
+    try session.waitMarker(master, "5h-reset asc");
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "q", 1));
+    try std.testing.expectEqual(@as(u8, 0), try session.finish(master));
+
+    const output = session.output.items;
+    const start = std.mem.indexOf(u8, output, "account asc") orelse return error.MissingSort;
+    const end = std.mem.indexOf(u8, output, "account desc") orelse return error.MissingSort;
+    const reversed = output[start..end];
+    const top = std.mem.indexOf(u8, reversed, "user02@example.com") orelse return error.MissingRow;
+    const cursor = std.mem.indexOf(u8, reversed, "> 1 ") orelse return error.MissingCursor;
+    const row = std.mem.sliceTo(reversed[cursor..], '\n');
+    try std.testing.expect(std.mem.indexOf(u8, row, "user00@example.com") != null);
+    try std.testing.expect(top < cursor);
+}
+
 test "pty: live TUI emits mouse modes and withholds kitty under WT_SESSION" {
     if (comptime !has_pty) return error.SkipZigTest;
     const gpa = std.testing.allocator;

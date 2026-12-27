@@ -26,7 +26,7 @@ and warnings use stderr and are not part of the JSON contract.
 ## Supported Commands
 
 ```shell
-codex-auth list [--api|--skip-api] [--active] --json
+codex-auth list [--api|--skip-api] [--active] [--sort <key> [--asc|--desc]] --json
 codex-auth switch <query> --json
 codex-auth - --json
 codex-auth remove <selector> [<selector>...] --json
@@ -95,8 +95,15 @@ hides timestamps that are not in the future and renders `-`; JSON keeps the raw
 timestamp so callers can detect stale data.
 
 `account_key` is stable and should be used for switch/remove calls. `number` is
-an ephemeral display selector valid only for the ordering returned by the
-current invocation. Empty aliases and account names are `null`.
+the selector in the default account order for this registry snapshot. Sorting
+changes the order of the `accounts` array, so its numbers can read `2, 3, 1`.
+Use `number` for numeric selectors, and use the array position for the sorted
+rank. Empty aliases and account names are `null`.
+
+The [list sort keys and directions](commands/list.md#sorting) apply to JSON too.
+A failed refresh keeps the cached usage snapshot available for sorting.
+The `usage.refresh` field describes that failure even when a table cell displays
+the error in place of the cached value.
 
 `access_token_expires_at` is the Unix timestamp when the stored access token expires.
 It describes credential lifetime only; it is not a subscription or account

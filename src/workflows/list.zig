@@ -69,7 +69,7 @@ pub fn handleList(allocator: std.mem.Allocator, transport: transport_mod.Transpo
 
         const transferred_display = initial_display.?;
         initial_display = null;
-        cli.live.viewAccountsWithLiveUpdates(live_allocator, transport, usage_api.fetchUsageForAuthPathDetailed, transferred_display, controller) catch |err| {
+        cli.live.viewAccountsWithLiveUpdates(live_allocator, transport, usage_api.fetchUsageForAuthPathDetailed, transferred_display, controller, opts.sort) catch |err| {
             if (err == error.TuiRequiresTty) {
                 try cli.output.printListRequiresTtyError();
                 return error.ListLiveRequiresTty;
@@ -89,16 +89,16 @@ pub fn handleList(allocator: std.mem.Allocator, transport: transport_mod.Transpo
 
     var computed = try computeListState(allocator, codex_home, opts);
     defer computed.deinit(allocator);
-    try format.printAccountsWithUsageOverrides(&computed.reg, computed.usage_state.usage_overrides, opts.sort_by_reset);
+    try format.printAccountsWithUsageOverrides(&computed.reg, computed.usage_state.usage_overrides, opts.sort);
 }
 
 pub fn computeList(allocator: std.mem.Allocator, codex_home: []const u8, opts: cli.types.ListOptions) !results.ListResult {
     var computed = try computeListState(allocator, codex_home, opts);
     defer computed.deinit(allocator);
-    const order: display_rows.DisplayOrder = if (opts.sort_by_reset)
-        .{ .reset = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds() }
-    else
-        .account;
+    const order: display_rows.DisplayOrder = .{
+        .sort = opts.sort,
+        .now = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds(),
+    };
     return try results.buildListResultWithOrder(allocator, &computed.reg, &computed.usage_state, order);
 }
 

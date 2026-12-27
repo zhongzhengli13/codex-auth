@@ -539,3 +539,26 @@ test "writeAccountsTable defers PLAN EXPIRE on narrow widths" {
     lines = std.mem.splitScalar(u8, output, '\n');
     while (lines.next()) |line| try std.testing.expect(line.len <= 200);
 }
+
+test "list sorting renders original selectors and independent rows in the plain table" {
+    const gpa = std.testing.allocator;
+    var reg = makeTestRegistry();
+    defer reg.deinit(gpa);
+    try appendTestAccount(gpa, &reg, "u::1", "a@example.com", "late", .plus);
+    try appendTestAccount(gpa, &reg, "u::2", "a@example.com", "soon", .business);
+    reg.accounts.items[0].account_name = try gpa.dupe(u8, "Acme");
+    reg.accounts.items[1].last_usage = .{
+        .primary = .{ .used_percent = 90, .window_minutes = 10080, .resets_at = 4_102_444_800 },
+        .secondary = null,
+        .credits = null,
+        .plan_type = null,
+    };
+    var buffer: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try format.writeAccountsTableForCols(&writer, &reg, false, null, null, .{ .key = .@"weekly-reset", .direction = .asc });
+    const output = writer.buffered();
+    const first = std.mem.find(u8, output, " 2 soon(a@example.com)") orelse return error.MissingRow;
+    const second = std.mem.find(u8, output, " 1 late(Acme, a@example.com)") orelse return error.MissingRow;
+    try std.testing.expect(first < second);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, output, "a@example.com"));
+}

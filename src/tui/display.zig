@@ -1,5 +1,6 @@
 const std = @import("std");
 const registry = @import("../registry/root.zig");
+const types = @import("../cli/types.zig");
 
 pub const DisplayRow = struct {
     account_index: ?usize,
@@ -24,9 +25,9 @@ pub const DisplayRows = struct {
     }
 };
 
-pub const DisplayOrder = union(enum) {
-    account,
-    reset: i64,
+pub const DisplayOrder = struct {
+    sort: ?types.ListSort = null,
+    now: i64 = 0,
 };
 
 pub fn buildDisplayRows(
@@ -34,7 +35,7 @@ pub fn buildDisplayRows(
     reg: *const registry.Registry,
     account_indices: ?[]const usize,
 ) !DisplayRows {
-    return buildDisplayRowsWithOrder(allocator, reg, account_indices, .account);
+    return buildDisplayRowsWithOrder(allocator, reg, account_indices, .{});
 }
 
 pub fn buildDisplayRowsWithOrder(
@@ -67,12 +68,9 @@ pub fn buildDisplayRowsWithOrder(
         const email = reg.accounts.items[ordered[i]].email;
         while (i < ordered.len and std.mem.eql(u8, reg.accounts.items[ordered[i]].email, email)) : (i += 1) {}
         const group_indices = ordered[group_start..i];
-        // A singleton is a group of one: the same label resolution applies,
-        // only the email placement differs — a group header row carries it,
-        // a singleton row carries it in its own cell.
-        const grouped = group_indices.len > 1;
-
-        const show_group = grouped and order == .account;
+        // Sorting can split a group across the entire table. Keep group
+        // disambiguators, but render the email on each independent row.
+        const show_group = group_indices.len > 1 and order.sort == null;
         if (show_group) {
             const header_cell = try allocator.dupe(u8, email);
             row_list.append(allocator, .{
@@ -87,11 +85,7 @@ pub fn buildDisplayRowsWithOrder(
         }
 
         for (group_indices) |account_idx| {
-            const cell = if (grouped and !show_group) cell: {
-                const label = try accountCellAlloc(allocator, reg, group_indices, account_idx);
-                defer allocator.free(label);
-                break :cell try allocator.print("{s} ({s})", .{ label, email });
-            } else try accountCellAlloc(allocator, reg, group_indices, account_idx);
+            const cell = try accountCellAlloc(allocator, reg, group_indices, account_idx, show_group);
             row_list.append(allocator, .{
                 .account_index = account_idx,
                 .number = selectable.items.len + 1,
@@ -106,8 +100,10 @@ pub fn buildDisplayRowsWithOrder(
         }
     }
 
-    if (order == .reset) {
-        std.sort.insertion(DisplayRow, row_list.items, ResetSortContext{ .reg = reg, .now = order.reset }, lessThanByReset);
+    if (order.sort) |sort| {
+        // The input is already in selector order. Stable sorting keeps ties
+        // and missing values in that order even when descending.
+        std.mem.sort(DisplayRow, row_list.items, ColumnSort{ .reg = reg, .sort = sort, .now = order.now }, ColumnSort.lessThan);
     }
     const rows = try row_list.toOwnedSlice(allocator);
     errdefer {
@@ -121,30 +117,76 @@ pub fn buildDisplayRowsWithOrder(
     };
 }
 
-const ResetSortContext = struct {
+const ColumnSort = struct {
     reg: *const registry.Registry,
+    sort: types.ListSort,
     now: i64,
-};
 
-fn lessThanByReset(ctx: ResetSortContext, lhs: DisplayRow, rhs: DisplayRow) bool {
-    const lhs_reset = nextResetAt(ctx.reg.accounts.items[lhs.account_index.?].last_usage, ctx.now);
-    const rhs_reset = nextResetAt(ctx.reg.accounts.items[rhs.account_index.?].last_usage, ctx.now);
-    if (lhs_reset) |left| return if (rhs_reset) |right| left < right else true;
-    return false;
-}
-
-fn nextResetAt(usage: ?registry.RateLimitSnapshot, now: i64) ?i64 {
-    var earliest: ?i64 = null;
-    for ([_]?registry.RateLimitWindow{
-        registry.resolveRateWindow(usage, 300, true),
-        registry.resolveRateWindow(usage, 10080, false),
-    }) |candidate| {
-        const window = candidate orelse continue;
-        const reset = window.resets_at orelse continue;
-        if (reset > now and reset > 0 and (earliest == null or reset < earliest.?)) earliest = reset;
+    fn lessThan(self: ColumnSort, lhs: DisplayRow, rhs: DisplayRow) bool {
+        const a = &self.reg.accounts.items[lhs.account_index.?];
+        const b = &self.reg.accounts.items[rhs.account_index.?];
+        const order = switch (self.sort.key) {
+            .account => std.math.order(lhs.number, rhs.number),
+            .plan => blk: {
+                const left = planLabel(a) orelse return false;
+                const right = planLabel(b) orelse return true;
+                break :blk std.mem.order(u8, left, right);
+            },
+            else => blk: {
+                const left = self.value(a) orelse return false;
+                const right = self.value(b) orelse return true;
+                break :blk std.math.order(left, right);
+            },
+        };
+        return order == (if (self.sort.direction == .asc) std.math.Order.lt else std.math.Order.gt);
     }
-    return earliest;
-}
+
+    fn planLabel(rec: *const registry.AccountRecord) ?[]const u8 {
+        if (rec.auth_mode == .apikey) return displayPlan(rec);
+        const plan = registry.resolveDisplayPlan(rec) orelse return null;
+        return if (plan == .unknown) null else registry.planLabel(plan);
+    }
+
+    fn value(self: ColumnSort, rec: *const registry.AccountRecord) ?f64 {
+        switch (self.sort.key) {
+            .account, .plan => unreachable,
+            .@"plan-exp" => return self.future(rec.plan_expires_at),
+            .@"token-exp" => return self.future(rec.access_token_expires_at),
+            .last => {
+                const at = rec.last_usage_at orelse return null;
+                return if (at > 0 and at <= self.now) @floatFromInt(at) else null;
+            },
+            .credits => {
+                const credits = (rec.last_usage orelse return null).credits orelse return null;
+                if (credits.unlimited) return std.math.inf(f64);
+                const balance = credits.balance orelse return null;
+                const amount = std.fmt.parseFloat(f64, std.mem.trim(u8, balance, " \t\r\n")) catch return null;
+                return if (std.math.isFinite(amount)) amount else null;
+            },
+            .resets => {
+                const count = (rec.last_usage orelse return null).availableResetCount() orelse return null;
+                return if (count >= 0) @floatFromInt(count) else null;
+            },
+            .@"5h", .weekly, .@"5h-reset", .@"weekly-reset" => {
+                const short = self.sort.key == .@"5h" or self.sort.key == .@"5h-reset";
+                const minutes: i64 = if (short) 300 else 10080;
+                const window = registry.resolveRateWindow(rec.last_usage, minutes, short) orelse return null;
+                // The table tolerates legacy fallback slots. A known weekly
+                // window must never supply a five-hour sort value or vice versa.
+                if (window.window_minutes != minutes) return null;
+                const reset = self.future(window.resets_at) orelse return null;
+                if (self.sort.key == .@"5h-reset" or self.sort.key == .@"weekly-reset") return reset;
+                if (!std.math.isFinite(window.used_percent) or window.used_percent < 0 or window.used_percent > 100) return null;
+                return @floatFromInt(registry.measuredRemainingPercent(window).?);
+            },
+        }
+    }
+
+    fn future(self: ColumnSort, timestamp: ?i64) ?f64 {
+        const at = timestamp orelse return null;
+        return if (at > 0 and at > self.now) @floatFromInt(at) else null;
+    }
+};
 
 const SortContext = struct {
     reg: *const registry.Registry,
@@ -235,20 +277,26 @@ fn accountCellAlloc(
     reg: *const registry.Registry,
     group_indices: []const usize,
     account_idx: usize,
+    show_group: bool,
 ) ![]u8 {
     const rec = &reg.accounts.items[account_idx];
     if (group_indices.len == 1) return buildAccountIdentityLabelAlloc(allocator, rec);
 
     const label = try resolveAccountLabel(allocator, rec, true);
     defer label.deinit(allocator);
+    const detail = label.fingerprint orelse label.account_name;
+    if (!show_group and (label.alias != null or detail != null))
+        return identityCellAlloc(allocator, rec.email, label.alias, detail);
     if (label.alias) |alias| {
-        if (label.fingerprint orelse label.account_name) |detail|
-            return allocator.print("{s}({s})", .{ alias, detail });
+        if (detail) |info|
+            return allocator.print("{s}({s})", .{ alias, info });
         return allocator.dupe(u8, alias);
     }
-    if (label.fingerprint) |fingerprint| return allocator.dupe(u8, fingerprint);
-    if (label.account_name) |name| return allocator.dupe(u8, name);
-    return groupFallbackLabelAlloc(allocator, reg, group_indices, account_idx);
+    if (detail) |info| return allocator.dupe(u8, info);
+    const fallback = try groupFallbackLabelAlloc(allocator, reg, group_indices, account_idx);
+    if (show_group) return fallback;
+    defer allocator.free(fallback);
+    return identityCellAlloc(allocator, rec.email, fallback, null);
 }
 
 /// The label for a grouped row whose account has neither alias nor account
@@ -285,16 +333,16 @@ pub fn buildAccountIdentityLabelAlloc(
     rec: *const registry.AccountRecord,
 ) ![]u8 {
     const label = try resolveAccountLabel(allocator, rec, false);
-    if (label.alias != null and label.account_name != null) {
-        return allocator.print("{s}({s}, {s})", .{ label.alias.?, label.account_name.?, rec.email });
+    return identityCellAlloc(allocator, rec.email, label.alias, label.account_name);
+}
+
+fn identityCellAlloc(allocator: std.mem.Allocator, email: []const u8, alias: ?[]const u8, detail: ?[]const u8) ![]u8 {
+    if (alias) |name| {
+        if (detail) |info| return allocator.print("{s}({s}, {s})", .{ name, info, email });
+        return allocator.print("{s}({s})", .{ name, email });
     }
-    if (label.alias) |alias| {
-        return allocator.print("{s}({s})", .{ alias, rec.email });
-    }
-    if (label.account_name) |name| {
-        return allocator.print("{s}({s})", .{ name, rec.email });
-    }
-    return allocator.dupe(u8, rec.email);
+    if (detail) |info| return allocator.print("{s}({s})", .{ info, email });
+    return allocator.dupe(u8, email);
 }
 
 fn normalizedAccountName(rec: *const registry.AccountRecord) ?[]const u8 {

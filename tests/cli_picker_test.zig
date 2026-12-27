@@ -1517,7 +1517,7 @@ test "Scenario: Given Windows console labels when rendering unicode-prone output
         removeTuiFooterText(true),
     );
     try std.testing.expectEqualStrings(
-        "Keys: Up/Down scroll, j/k row, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
+        "Keys: Up/Down scroll, j/k row, s sort, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
         listTuiFooterText(true),
     );
     try std.testing.expectEqualStrings(
@@ -1536,7 +1536,7 @@ test "Scenario: Given non-Windows console labels when rendering unicode-prone ou
         removeTuiFooterText(false),
     );
     try std.testing.expectEqualStrings(
-        "Keys: ↑/↓ scroll, j/k row, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
+        "Keys: ↑/↓ scroll, j/k row, s sort, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
         listTuiFooterText(false),
     );
     try std.testing.expectEqualStrings(

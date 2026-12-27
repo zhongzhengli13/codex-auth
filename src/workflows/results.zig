@@ -180,7 +180,7 @@ pub fn buildListResult(
     reg: *const registry.Registry,
     usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
 ) !ListResult {
-    return buildListResultWithOrder(allocator, reg, usage_state, .account);
+    return buildListResultWithOrder(allocator, reg, usage_state, .{});
 }
 
 pub fn buildListResultWithOrder(
@@ -253,7 +253,7 @@ pub fn buildAccountViewsForIndices(
     usage_state: ?*const usage_refresh.ForegroundUsageRefreshState,
     account_indices: ?[]const usize,
 ) ![]AccountView {
-    return buildAccountViewsWithOrder(allocator, reg, usage_state, account_indices, .account);
+    return buildAccountViewsWithOrder(allocator, reg, usage_state, account_indices, .{});
 }
 
 fn buildAccountViewsWithOrder(

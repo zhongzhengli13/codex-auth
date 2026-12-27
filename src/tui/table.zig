@@ -1,6 +1,7 @@
 const std = @import("std");
 const app_runtime = @import("../core/runtime.zig");
 const builtin = @import("builtin");
+const types = @import("../cli/types.zig");
 const display_rows = @import("display.zig");
 const table_layout = @import("../cli/table_layout.zig");
 const cli_rows = @import("../cli/rows.zig");
@@ -24,13 +25,13 @@ const ansi = struct {
 pub fn printAccountsWithUsageOverrides(
     reg: *registry.Registry,
     usage_overrides: ?[]const ?[]const u8,
-    sort_by_reset: bool,
+    sort: ?types.ListSort,
 ) !void {
     var stdout: io_util.Stdout = undefined;
     stdout.init();
     const out = stdout.out();
     const cols = terminalWidth();
-    try writeAccountsTableForCols(out, reg, stdout.color_enabled, usage_overrides, if (cols == 0) null else cols, sort_by_reset);
+    try writeAccountsTableForCols(out, reg, stdout.color_enabled, usage_overrides, if (cols == 0) null else cols, sort);
     try out.flush();
 }
 
@@ -113,16 +114,16 @@ pub fn writeAccountsTableWithUsageOverridesForCols(
     usage_overrides: ?[]const ?[]const u8,
     term_cols: ?usize,
 ) !void {
-    try writeAccountsTableForCols(out, reg, use_color, usage_overrides, term_cols, false);
+    try writeAccountsTableForCols(out, reg, use_color, usage_overrides, term_cols, null);
 }
 
-fn writeAccountsTableForCols(
+pub fn writeAccountsTableForCols(
     out: *std.Io.Writer,
     reg: *registry.Registry,
     use_color: bool,
     usage_overrides: ?[]const ?[]const u8,
     term_cols: ?usize,
-    sort_by_reset: bool,
+    sort: ?types.ListSort,
 ) !void {
     // Cell strings and display rows are render-scoped: one arena turns the
     // per-cell page_allocator mmaps (~3700 syscalls on 200 accounts) into a
@@ -135,7 +136,7 @@ fn writeAccountsTableForCols(
     const cell_allocator = arena.allocator();
 
     const now = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds();
-    const order: display_rows.DisplayOrder = if (sort_by_reset) .{ .reset = now } else .account;
+    const order: display_rows.DisplayOrder = .{ .sort = sort, .now = now };
     var display = try display_rows.buildDisplayRowsWithOrder(cell_allocator, reg, null, order);
     defer display.deinit(cell_allocator);
     const idx_width = cli_rows.indexWidth(display.selectable_row_indices.len);

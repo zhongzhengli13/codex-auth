@@ -3241,6 +3241,64 @@ test "Scenario: Given list with skip-api when running list then it does not requ
     try std.testing.expectEqualStrings("", result.stderr);
 }
 
+test "list sorting separates reset windows and preserves table and JSON selectors" {
+    const gpa = std.testing.allocator;
+    const project_root = try projectRootAlloc(gpa);
+    defer gpa.free(project_root);
+    try buildCliBinary(gpa, project_root);
+
+    var tmp = fs.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const home_root = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(home_root);
+
+    try seedRegistryWithAccounts(gpa, home_root, "alpha@example.com", &[_]SeedAccount{
+        .{ .email = "alpha@example.com", .alias = "alpha" },
+        .{ .email = "beta@example.com", .alias = "beta" },
+    });
+
+    var alpha = makeUsageSnapshot(20, 80);
+    var beta = makeUsageSnapshot(80, 20);
+    alpha.primary.?.resets_at = future_primary_reset_at;
+    beta.primary.?.resets_at = future_primary_reset_at + 100;
+    alpha.secondary.?.resets_at = future_secondary_reset_at + 100;
+    beta.secondary.?.resets_at = future_secondary_reset_at;
+    try setStoredUsageSnapshotForAccount(gpa, home_root, "alpha@example.com", alpha, 123, 0);
+    try setStoredUsageSnapshotForAccount(gpa, home_root, "beta@example.com", beta, 123, 0);
+    try tmp.dir.makePath("empty-bin");
+    const empty_path = try tmp.dir.realpathAlloc(gpa, "empty-bin");
+    defer gpa.free(empty_path);
+
+    const table = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, &.{ "list", "--skip-api", "--sort", "weekly-reset" });
+    defer gpa.free(table.stdout);
+    defer gpa.free(table.stderr);
+    try expectSuccess(table);
+    const first = std.mem.find(u8, table.stdout, " 2 beta(") orelse return error.MissingRow;
+    const second = std.mem.find(u8, table.stdout, " 1 alpha(") orelse return error.MissingRow;
+    try std.testing.expect(first < second);
+
+    const cases = [_]struct { flag: []const u8, first: []const u8, number: i64 }{
+        .{ .flag = "--sort=weekly-reset", .first = "beta@example.com", .number = 2 },
+        .{ .flag = "--sort=5h-reset", .first = "alpha@example.com", .number = 1 },
+        .{ .flag = "--sort=weekly", .first = "beta@example.com", .number = 2 },
+        .{ .flag = "--sort=5h", .first = "alpha@example.com", .number = 1 },
+    };
+    for (cases) |case| {
+        const result = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, &.{ "list", "--skip-api", case.flag, "--json" });
+        defer gpa.free(result.stdout);
+        defer gpa.free(result.stderr);
+        try expectSuccess(result);
+        var json = try std.json.parseFromSlice(std.json.Value, gpa, result.stdout, .{});
+        defer json.deinit();
+        const accounts = json.value.object.get("accounts").?.array.items;
+        try std.testing.expectEqual(@as(usize, 2), accounts.len);
+        try std.testing.expectEqualStrings(case.first, accounts[0].object.get("email").?.string);
+        try std.testing.expectEqual(case.number, accounts[0].object.get("number").?.integer);
+        try std.testing.expectEqual(3 - case.number, accounts[1].object.get("number").?.integer);
+    }
+}
+
 test "Scenario: Given list json with skip-api when running list then stdout is one JSON document" {
     const gpa = std.testing.allocator;
     const project_root = try projectRootAlloc(gpa);

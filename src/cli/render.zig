@@ -533,7 +533,7 @@ pub fn renderListBody(
         number_buf[number_len] = ' ';
         number_len += 1;
         var digit_buf: [16]u8 = undefined;
-        const digits = std.fmt.bufPrint(&digit_buf, "{d}", .{displayed_counter}) catch "0";
+        const digits = std.fmt.bufPrint(&digit_buf, "{d}", .{if (row.number == 0) displayed_counter else row.number}) catch "0";
         var pad = idx_width - @min(idx_width, digits.len);
         while (pad > 0) : (pad -= 1) {
             number_buf[number_len] = ' ';
