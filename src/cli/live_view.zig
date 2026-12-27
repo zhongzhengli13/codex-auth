@@ -324,6 +324,24 @@ fn rememberListCursor(
     anchor.* = try allocator.dupe(u8, key);
 }
 
+fn restoreListCursor(
+    allocator: std.mem.Allocator,
+    rows: []const row_data.SwitchRow,
+    reg: *const registry.Registry,
+    credits: *reset_credits_panel.Selection,
+    anchor: *?[]u8,
+) bool {
+    const key = anchor.* orelse return false;
+    defer allocator.free(key);
+    anchor.* = null;
+    const index = render.liveDataIndexForAccountKey(rows, reg, key);
+    if (index == null) credits.close(allocator);
+    const moved = index != credits.row_cursor;
+    credits.row_cursor = index orelse 0;
+    credits.note_row = null;
+    return moved;
+}
+
 pub fn viewAccountsWithLiveUpdates(
     allocator: std.mem.Allocator,
     transport: transport_mod.Transport,
@@ -416,21 +434,13 @@ pub fn viewAccountsWithLiveUpdates(
 
         const now_second = live_tui.nowSecond();
         const now_minute = @divTrunc(now_second, 60);
-        if (now_minute != last_rows_minute or rows_cache.resetDue(now_second)) {
+        if (now_minute != last_rows_minute or rows_cache.refreshDue(now_second)) {
             try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
             last_rows_minute = now_minute;
         }
         if (needs_render or now_second != last_render_second) {
             const rows = try rows_cache.ensure(allocator, current_display.borrowed());
-            if (anchor) |key| {
-                defer allocator.free(key);
-                anchor = null;
-                const index = render.liveDataIndexForAccountKey(rows.items, &current_display.reg, key);
-                if (index == null) credit_selection.close(allocator);
-                follow_row_cursor = follow_row_cursor or index != credit_selection.row_cursor;
-                credit_selection.row_cursor = index orelse 0;
-                credit_selection.note_row = null;
-            }
+            if (restoreListCursor(allocator, rows.items, &current_display.reg, &credit_selection, &anchor)) follow_row_cursor = true;
             const list_index_width = indexWidth(rows.selectable_row_indices.len);
             body.clearRetainingCapacity();
             var styled_body = style.StyledWriter.init(&body.writer, use_color);
@@ -740,9 +750,6 @@ pub fn viewAccountsWithLiveUpdates(
                             },
                             .redraw => needs_render = true,
                             .enter => {
-                                // Another key in this batch can change the order before
-                                // the next frame restores the account under the cursor.
-                                if (anchor != null) continue;
                                 // Opening the rail is the account-row selection:
                                 // only rows with a consumable credit get one.
                                 const borrowed = current_display.borrowed();
@@ -782,13 +789,16 @@ pub fn viewAccountsWithLiveUpdates(
                                 }
                                 if (!credit_selection.expanded and live_tui.applyListSortKey(&rows_cache.sort, ch)) {
                                     try rememberListCursor(allocator, &rows_cache, &current_display.reg, credit_selection.row_cursor, &anchor);
+                                    // Later keys in this batch must operate on the
+                                    // same account in the newly sorted rows.
+                                    const sorted = try rows_cache.ensure(allocator, current_display.borrowed());
+                                    _ = restoreListCursor(allocator, sorted.items, &current_display.reg, &credit_selection, &anchor);
                                     credit_selection.clearSelection(allocator);
                                     rendered_identity.clear(allocator);
                                     follow_row_cursor = true;
                                     needs_render = true;
                                     continue;
                                 }
-                                if (anchor != null) continue;
                                 if (ch == 'j') {
                                     credit_selection.moveRow(allocator, .down, data_row_count);
                                     rendered_identity.clear(allocator);

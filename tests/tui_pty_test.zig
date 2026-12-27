@@ -333,6 +333,10 @@ test "pty: list sorting keeps the cursor and selector on the same account" {
     try session.waitMarker(master, "account asc");
     try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "r", 1));
     try session.waitMarker(master, "account desc");
+    // Reverse back to ascending and move from user00 to user01 in the new
+    // order. Enter must probe that row even if all three keys arrive together.
+    try std.testing.expectEqual(@as(isize, 3), std.c.write(master, "rj\r", 3));
+    try session.waitMarker(master, "no reset credits");
     try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "w", 1));
     try session.waitMarker(master, "weekly desc");
     try std.testing.expectEqual(@as(isize, 1), std.c.write(master, "w", 1));
@@ -351,6 +355,10 @@ test "pty: list sorting keeps the cursor and selector on the same account" {
     const row = std.mem.sliceTo(reversed[cursor..], '\n');
     try std.testing.expect(std.mem.indexOf(u8, row, "user00@example.com") != null);
     try std.testing.expect(top < cursor);
+    const note = std.mem.indexOf(u8, output, "no reset credits") orelse return error.MissingNote;
+    const moved = std.mem.findLast(u8, output[end..note], "> 2 ") orelse return error.MissingCursor;
+    const selected = std.mem.sliceTo(output[end + moved .. note], '\n');
+    try std.testing.expect(std.mem.indexOf(u8, selected, "user01@example.com") != null);
 }
 
 test "pty: live TUI emits mouse modes and withholds kitty under WT_SESSION" {

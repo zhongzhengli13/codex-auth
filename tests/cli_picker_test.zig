@@ -468,7 +468,7 @@ test "Scenario: Given a Cyrillic account label when rendering live rows then tru
     try std.testing.expect(std.mem.find(u8, output, "Раб.") != null);
 }
 
-test "list sorting invalidates live rows at the earliest upcoming quota reset" {
+test "list sorting invalidates live rows at upcoming quota resets and expiries" {
     const gpa = std.testing.allocator;
     var reg = makeTestRegistry();
     defer reg.deinit(gpa);
@@ -486,14 +486,25 @@ test "list sorting invalidates live rows at the earliest upcoming quota reset" {
     var cache: live_tui.RowsCache = .{ .sort = cli.types.ListSort.init(.@"weekly-reset") };
     defer cache.deinit(gpa);
     cache.rows = try cli.rows.buildListRows(gpa, &reg, null, cache.sort);
-    try std.testing.expect(!cache.resetDue(now + 99));
-    try std.testing.expect(cache.resetDue(now + 100));
+    try std.testing.expect(!cache.refreshDue(now + 99));
+    try std.testing.expect(cache.refreshDue(now + 100));
     cache.invalidate(gpa);
-    try std.testing.expect(!cache.resetDue(now + 100));
+    try std.testing.expect(!cache.refreshDue(now + 100));
     reg.accounts.items[1].last_usage.?.secondary.?.resets_at = now - 1;
     cache.rows = try cli.rows.buildListRows(gpa, &reg, null, cache.sort);
-    try std.testing.expect(!cache.resetDue(now + 100));
-    try std.testing.expect(cache.resetDue(now + 200));
+    try std.testing.expect(!cache.refreshDue(now + 100));
+    try std.testing.expect(cache.refreshDue(now + 200));
+
+    // The live details cells can expire between two minute ticks.
+    reg.accounts.items[0].plan_expires_at = now + 80;
+    for ([_]cli.types.SortKey{ .@"plan-exp", .@"token-exp" }, [_]i64{ 80, 60 }) |key, offset| {
+        if (key == .@"token-exp") reg.accounts.items[1].access_token_expires_at = now + offset;
+        cache.invalidate(gpa);
+        cache.sort = cli.types.ListSort.init(key);
+        cache.rows = try cli.rows.buildListRows(gpa, &reg, null, cache.sort);
+        try std.testing.expect(!cache.refreshDue(now + offset - 1));
+        try std.testing.expect(cache.refreshDue(now + offset));
+    }
 }
 
 test "Scenario: Given a narrow live viewport when rendering then the account column truncates instead of wrapping" {

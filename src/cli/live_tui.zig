@@ -337,9 +337,9 @@ pub const RowsCache = struct {
         self.deinit(allocator);
     }
 
-    pub fn resetDue(self: *const RowsCache, now: i64) bool {
+    pub fn refreshDue(self: *const RowsCache, now: i64) bool {
         const rows = self.rows orelse return false;
-        return now >= rows.next_reset_at;
+        return now >= rows.next_change_at;
     }
 
     pub fn ensure(
