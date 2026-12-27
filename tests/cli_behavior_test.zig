@@ -531,7 +531,7 @@ test "Scenario: Given help when rendering then login and command help notes are 
 
     const help = aw.written();
     try std.testing.expect(std.mem.find(u8, help, "Commands:") != null);
-    try std.testing.expect(std.mem.find(u8, help, "list [--live] [--sort <key> [--asc|--desc]] [--active] [--api|--skip-api] [--json]") != null);
+    try std.testing.expect(std.mem.find(u8, help, "list [--live|--json|--sort <key> [--asc|--desc]] [--active] [--api|--skip-api]") != null);
     try std.testing.expect(std.mem.find(u8, help, "switch [--live] [--api|--skip-api]") != null);
     try std.testing.expect(std.mem.find(u8, help, "alias set <alias|email|display-number|query> <alias>") != null);
     try std.testing.expect(std.mem.find(u8, help, "completion <bash|zsh|fish|pwsh>") != null);
@@ -539,7 +539,7 @@ test "Scenario: Given help when rendering then login and command help notes are 
     try std.testing.expect(std.mem.find(u8, help, "auto enable") == null);
 }
 
-test "Scenario: Given simple command help when rendering then examples are omitted" {
+test "list sorting help explains defaults, conflicts and examples" {
     const gpa = std.testing.allocator;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -549,11 +549,14 @@ test "Scenario: Given simple command help when rendering then examples are omitt
     const help = aw.written();
     try std.testing.expect(std.mem.find(u8, help, "codex-auth list") != null);
     try std.testing.expect(std.mem.find(u8, help, "List available accounts.") != null);
-    try std.testing.expect(std.mem.find(u8, help, "Usage:\n  codex-auth list [--live] [--sort <key> [--asc|--desc]] [--active] [--api|--skip-api] [--json]\n") != null);
+    try std.testing.expect(std.mem.find(u8, help, "Usage:\n  codex-auth list [--live|--json|--sort <key> [--asc|--desc]] [--active] [--api|--skip-api]\n") != null);
     try std.testing.expect(std.mem.find(u8, help, "Options:\n  --live") != null);
     try std.testing.expect(std.mem.find(u8, help, "--active       Refresh only the active account before rendering.") != null);
     try std.testing.expect(std.mem.find(u8, help, "--skip-api     Load usage and account data from local data only (may be inaccurate).") != null);
-    try std.testing.expect(std.mem.find(u8, help, "Examples:") == null);
+    try std.testing.expect(std.mem.find(u8, help, "--sort <key>   Sort the static table") != null);
+    try std.testing.expect(std.mem.find(u8, help, "Remaining quota %, high to low (desc)") != null);
+    try std.testing.expect(std.mem.find(u8, help, "Next reset first (asc)") != null);
+    try std.testing.expect(std.mem.find(u8, help, "codex-auth list --sort=weekly.time --desc") != null);
 }
 
 test "Scenario: Given command help with color when rendering then section titles use header style" {
@@ -2768,98 +2771,103 @@ test "reset summary line matches the documented examples on both platforms" {
     try std.testing.expectEqualStrings("reset credit redeemed \u{00b7} 2 left (no expiry)", undated);
 }
 
-test "list reset sort accepts the joined value offered by completion" {
+test "list sorting parses both flag forms, defaults and overrides for every key" {
     const gpa = std.testing.allocator;
-    const out = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort=weekly-r" });
-    defer gpa.free(out);
-    try std.testing.expect(std.mem.startsWith(u8, out, "--sort=weekly-reset\t"));
+    const cases = [_]struct { name: [:0]const u8, key: cli.types.SortKey, direction: cli.types.SortDirection }{
+        .{ .name = "5h", .key = .@"5h.quota", .direction = .desc },
+        .{ .name = "5h.quota", .key = .@"5h.quota", .direction = .desc },
+        .{ .name = "5h.time", .key = .@"5h.time", .direction = .asc },
+        .{ .name = "weekly", .key = .@"weekly.quota", .direction = .desc },
+        .{ .name = "weekly.quota", .key = .@"weekly.quota", .direction = .desc },
+        .{ .name = "weekly.time", .key = .@"weekly.time", .direction = .asc },
+        .{ .name = "plan", .key = .plan, .direction = .asc },
+        .{ .name = "plan.exp", .key = .@"plan.exp", .direction = .asc },
+        .{ .name = "token.exp", .key = .@"token.exp", .direction = .asc },
+    };
+    const separate = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort", "" });
+    defer gpa.free(separate);
+    const joined = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort=" });
+    defer gpa.free(joined);
+    try std.testing.expectEqual(cases.len, std.mem.count(u8, separate, "\t"));
+    try std.testing.expectEqual(cases.len, std.mem.count(u8, joined, "\t"));
+    for (cases) |case| {
+        var buf: [48]u8 = undefined;
+        const flag = try std.fmt.bufPrintSentinel(&buf, "--sort={s}", .{case.name}, 0);
+        var value: [48]u8 = undefined;
+        try std.testing.expect(std.mem.find(u8, separate, try std.fmt.bufPrint(&value, "{s}\t", .{case.name})) != null);
+        try std.testing.expect(std.mem.find(u8, joined, try std.fmt.bufPrint(&value, "{s}\t", .{flag})) != null);
 
-    var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=weekly-reset", "--json" });
-    defer cli.commands.freeParseResult(gpa, &valid);
-    try std.testing.expect(valid == .command);
-    try std.testing.expect(valid.command.list.sort.?.key == .@"weekly-reset");
-    try std.testing.expect(valid.command.list.json);
-
-    var empty = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=", "weekly-reset" });
-    defer cli.commands.freeParseResult(gpa, &empty);
-    try expectUsageError(empty, .list, "requires a valid sort key");
-
-    var mixed = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "weekly-reset", "--sort=weekly-reset" });
-    defer cli.commands.freeParseResult(gpa, &mixed);
-    try expectUsageError(mixed, .list, "duplicate");
-}
-
-test "list sorting accepts JSON and live modes and rejects invalid combinations" {
-    const gpa = std.testing.allocator;
-    var valid = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "weekly-reset", "--json" });
-    defer cli.commands.freeParseResult(gpa, &valid);
-    try std.testing.expect(valid.command.list.sort.?.key == .@"weekly-reset");
-    try std.testing.expect(valid.command.list.json);
-
-    var missing = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort" });
-    defer cli.commands.freeParseResult(gpa, &missing);
-    try expectUsageError(missing, .list, "requires a valid sort key");
-
-    var unknown = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "reset" });
-    defer cli.commands.freeParseResult(gpa, &unknown);
-    try expectUsageError(unknown, .list, "requires a valid sort key");
-
-    var live = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--live", "--sort", "weekly-reset" });
-    defer cli.commands.freeParseResult(gpa, &live);
-    try std.testing.expect(live.command.list.live and live.command.list.sort.?.direction == .asc);
-
-    var duplicate = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", "weekly-reset", "--sort", "weekly-reset" });
-    defer cli.commands.freeParseResult(gpa, &duplicate);
-    try expectUsageError(duplicate, .list, "duplicate");
-}
-
-test "list sorting validates direction and completes live and JSON flags" {
-    const gpa = std.testing.allocator;
-    var desc = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--desc", "--sort", "5h-reset" });
-    defer cli.commands.freeParseResult(gpa, &desc);
-    try std.testing.expect(desc.command.list.sort.?.direction == .desc);
-
-    var asc = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort=weekly", "--asc" });
-    defer cli.commands.freeParseResult(gpa, &asc);
-    try std.testing.expect(asc.command.list.sort.?.direction == .asc);
-
-    var standalone = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--asc" });
-    defer cli.commands.freeParseResult(gpa, &standalone);
-    try expectUsageError(standalone, .list, "require `--sort`");
-
-    var conflict = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--asc", "--sort=credits", "--desc" });
-    defer cli.commands.freeParseResult(gpa, &conflict);
-    try expectUsageError(conflict, .list, "only one");
-
-    const keys = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort", "" });
-    defer gpa.free(keys);
-    for (std.meta.fieldNames(cli.types.SortKey)) |key| {
-        try std.testing.expect(std.mem.find(u8, keys, key) != null);
+        const inputs = [_][]const [:0]const u8{
+            &.{ "codex-auth", "list", "--sort", case.name },
+            &.{ "codex-auth", "list", flag },
+            &.{ "codex-auth", "list", "--asc", flag },
+            &.{ "codex-auth", "list", "--sort", case.name, "--desc" },
+        };
+        for (inputs, [_]cli.types.SortDirection{ case.direction, case.direction, .asc, .desc }) |args, direction| {
+            var result = try cli.commands.parseArgs(gpa, args);
+            defer cli.commands.freeParseResult(gpa, &result);
+            try std.testing.expect(result == .command);
+            const sort = result.command.list.sort.?;
+            try std.testing.expectEqual(case.key, sort.key);
+            try std.testing.expectEqual(direction, sort.direction);
+        }
     }
-    const live = try completeResponse(gpa, "/nonexistent", &.{ "list", "--live", "--" });
-    defer gpa.free(live);
-    try std.testing.expect(std.mem.find(u8, live, "--sort") != null);
-    try std.testing.expect(std.mem.find(u8, live, "--json") == null);
-    const sorted = try completeResponse(gpa, "/nonexistent", &.{ "list", "--sort", "weekly", "--desc", "--" });
-    defer gpa.free(sorted);
-    try std.testing.expect(std.mem.find(u8, sorted, "--live") != null);
-    try std.testing.expect(std.mem.find(u8, sorted, "--asc") == null);
-    try std.testing.expect(std.mem.find(u8, sorted, "--sort") == null);
 }
 
-test "list sorting live keys select quota and reset separately" {
-    var sort: ?cli.types.ListSort = null;
-    for ("55ww", [_]cli.types.SortKey{ .@"5h", .@"5h-reset", .weekly, .@"weekly-reset" }) |ch, key| {
-        try std.testing.expect(cli.live_tui.applyListSortKey(&sort, ch));
-        try std.testing.expectEqual(key, sort.?.key);
-        try std.testing.expectEqual(key.defaultDirection(), sort.?.direction);
+test "list sorting rejects unknown keys, duplicate flags and conflicting output modes" {
+    const gpa = std.testing.allocator;
+    for ([_][:0]const u8{ "", "reset", "5h-reset", "weekly-reset", "plan-exp", "token-exp", "last", "account", "credits", "resets", "weekly.other" }) |key| {
+        var result = try cli.commands.parseArgs(gpa, &.{ "codex-auth", "list", "--sort", key });
+        defer cli.commands.freeParseResult(gpa, &result);
+        try expectUsageError(result, .list, "requires a valid sort key");
     }
-    try std.testing.expect(cli.live_tui.applyListSortKey(&sort, 'r'));
-    try std.testing.expect(sort.?.direction == .desc);
-    try std.testing.expect(cli.live_tui.applyListSortKey(&sort, '0'));
-    try std.testing.expect(sort == null);
-    for (std.meta.tags(cli.types.SortKey)) |key| {
-        try std.testing.expect(cli.live_tui.applyListSortKey(&sort, 's'));
-        try std.testing.expectEqual(key, sort.?.key);
+    const invalid = [_]struct { args: []const [:0]const u8, message: []const u8 }{
+        .{ .args = &.{"--sort"}, .message = "valid sort key" },
+        .{ .args = &.{ "--sort=", "plan" }, .message = "valid sort key" },
+        .{ .args = &.{ "--sort", "weekly", "--sort=5h" }, .message = "duplicate" },
+        .{ .args = &.{ "--asc", "--desc", "--sort=plan" }, .message = "only one" },
+        .{ .args = &.{ "--sort=5h", "--desc", "--desc" }, .message = "only one" },
+        .{ .args = &.{"--asc"}, .message = "require `--sort`" },
+        .{ .args = &.{"--desc"}, .message = "require `--sort`" },
+        .{ .args = &.{ "--sort=plan", "extra" }, .message = "unexpected argument" },
+        .{ .args = &.{ "--live", "--sort", "weekly" }, .message = "cannot be combined" },
+        .{ .args = &.{ "--live", "--sort=weekly" }, .message = "cannot be combined" },
+        .{ .args = &.{ "--sort", "weekly", "--live" }, .message = "cannot be combined" },
+        .{ .args = &.{ "--sort=weekly", "--live" }, .message = "cannot be combined" },
+        .{ .args = &.{ "--sort=weekly", "--json" }, .message = "cannot be combined" },
+        .{ .args = &.{ "--json", "--sort", "plan" }, .message = "cannot be combined" },
+    };
+    for (invalid) |case| {
+        var args: [8][:0]const u8 = undefined;
+        args[0] = "codex-auth";
+        args[1] = "list";
+        @memcpy(args[2..][0..case.args.len], case.args);
+        var result = try cli.commands.parseArgs(gpa, args[0 .. 2 + case.args.len]);
+        defer cli.commands.freeParseResult(gpa, &result);
+        try expectUsageError(result, .list, case.message);
+    }
+}
+
+test "list sorting completion hides conflicting flags and joined values" {
+    const gpa = std.testing.allocator;
+    for ([_][]const []const u8{
+        &.{ "list", "--live", "--" },
+        &.{ "list", "--json", "--" },
+        &.{ "list", "--live", "--sort=" },
+        &.{ "list", "--live", "--sort=weekly", "--" },
+        &.{ "list", "--sort", "plan", "--live", "--" },
+    }) |args| {
+        const out = try completeResponse(gpa, "/nonexistent", args);
+        defer gpa.free(out);
+        try std.testing.expect(std.mem.find(u8, out, "--sort") == null);
+    }
+    for ([_][]const []const u8{ &.{ "list", "--sort=weekly", "--" }, &.{ "list", "--sort", "5h.time", "--desc", "--" } }) |args| {
+        const out = try completeResponse(gpa, "/nonexistent", args);
+        defer gpa.free(out);
+        for ([_][]const u8{ "--live", "--json", "--sort" }) |flag| {
+            try std.testing.expect(std.mem.find(u8, out, flag) == null);
+        }
+        try std.testing.expect(std.mem.find(u8, out, "--active") != null);
+        try std.testing.expectEqual(args.len == 3, std.mem.find(u8, out, "--asc") != null);
     }
 }

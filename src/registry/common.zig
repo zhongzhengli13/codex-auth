@@ -132,18 +132,6 @@ pub const RateLimitSnapshot = struct {
     reset_credits: ?i64 = null,
     reset_credit: ?[]ResetCreditCard = null,
     plan_type: ?PlanType,
-
-    pub const available_status = "available";
-
-    pub fn availableResetCount(self: RateLimitSnapshot) ?i64 {
-        if (self.reset_credits) |count| return count;
-        const cards = self.reset_credit orelse return null;
-        var count: i64 = 0;
-        for (cards) |card| {
-            if (std.mem.eql(u8, card.status, available_status)) count += 1;
-        }
-        return count;
-    }
 };
 
 pub const RolloutSignature = struct {

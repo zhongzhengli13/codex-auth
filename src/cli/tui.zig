@@ -440,12 +440,12 @@ pub fn writeRemoveTuiFooterBounded(out: *std.Io.Writer, use_color: bool, max_col
 
 fn listFooterLadder(is_windows: bool) FooterLadder {
     return if (is_windows) .{
-        .full = "Keys: Up/Down scroll, j/k row, s sort, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
-        .mid = "s sort - j/k row - Enter credits - Esc quit\n",
+        .full = "Keys: Up/Down scroll, j/k row, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
+        .mid = "j/k row - Enter credits - Esc quit\n",
         .compact = "Enter - Esc\n",
     } else .{
-        .full = "Keys: ↑/↓ scroll, j/k row, s sort, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
-        .mid = "s sort · j/k row · Enter credits · Esc quit\n",
+        .full = "Keys: ↑/↓ scroll, j/k row, Enter credits, PgUp/PgDn/Home/End page, Esc/q quit\n",
+        .mid = "j/k row · Enter credits · Esc quit\n",
         .compact = "Enter · Esc\n",
     };
 }

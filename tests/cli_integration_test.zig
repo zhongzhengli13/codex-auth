@@ -3241,7 +3241,7 @@ test "Scenario: Given list with skip-api when running list then it does not requ
     try std.testing.expectEqualStrings("", result.stderr);
 }
 
-test "list sorting separates reset windows and preserves table and JSON selectors" {
+test "list sorting orders static weekly quota and time independently and rejects live mode" {
     const gpa = std.testing.allocator;
     const project_root = try projectRootAlloc(gpa);
     defer gpa.free(project_root);
@@ -3270,33 +3270,28 @@ test "list sorting separates reset windows and preserves table and JSON selector
     const empty_path = try tmp.dir.realpathAlloc(gpa, "empty-bin");
     defer gpa.free(empty_path);
 
-    const table = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, &.{ "list", "--skip-api", "--sort", "weekly-reset" });
-    defer gpa.free(table.stdout);
-    defer gpa.free(table.stderr);
-    try expectSuccess(table);
-    const first = std.mem.find(u8, table.stdout, " 2 beta(") orelse return error.MissingRow;
-    const second = std.mem.find(u8, table.stdout, " 1 alpha(") orelse return error.MissingRow;
-    try std.testing.expect(first < second);
-
-    const cases = [_]struct { flag: []const u8, first: []const u8, number: i64 }{
-        .{ .flag = "--sort=weekly-reset", .first = "beta@example.com", .number = 2 },
-        .{ .flag = "--sort=5h-reset", .first = "alpha@example.com", .number = 1 },
-        .{ .flag = "--sort=weekly", .first = "beta@example.com", .number = 2 },
-        .{ .flag = "--sort=5h", .first = "alpha@example.com", .number = 1 },
+    const cases = [_]struct { args: []const []const u8, beta_first: bool }{
+        .{ .args = &.{ "list", "--sort", "weekly", "--skip-api" }, .beta_first = true },
+        .{ .args = &.{ "list", "--sort", "weekly.time", "--desc", "--skip-api" }, .beta_first = false },
+        .{ .args = &.{ "list", "--sort=weekly.time", "--skip-api" }, .beta_first = true },
+        .{ .args = &.{ "list", "--sort=5h.time", "--skip-api" }, .beta_first = false },
+        .{ .args = &.{ "list", "--skip-api" }, .beta_first = false },
     };
     for (cases) |case| {
-        const result = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, &.{ "list", "--skip-api", case.flag, "--json" });
-        defer gpa.free(result.stdout);
-        defer gpa.free(result.stderr);
-        try expectSuccess(result);
-        var json = try std.json.parseFromSlice(std.json.Value, gpa, result.stdout, .{});
-        defer json.deinit();
-        const accounts = json.value.object.get("accounts").?.array.items;
-        try std.testing.expectEqual(@as(usize, 2), accounts.len);
-        try std.testing.expectEqualStrings(case.first, accounts[0].object.get("email").?.string);
-        try std.testing.expectEqual(case.number, accounts[0].object.get("number").?.integer);
-        try std.testing.expectEqual(3 - case.number, accounts[1].object.get("number").?.integer);
+        const table = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, case.args);
+        defer gpa.free(table.stdout);
+        defer gpa.free(table.stderr);
+        try expectSuccess(table);
+        const a = std.mem.find(u8, table.stdout, " 1 alpha(") orelse return error.MissingRow;
+        const b = std.mem.find(u8, table.stdout, " 2 beta(") orelse return error.MissingRow;
+        try std.testing.expectEqual(case.beta_first, b < a);
     }
+
+    const live = try runCliWithIsolatedHomeAndPath(gpa, project_root, home_root, empty_path, &.{ "list", "--sort", "weekly", "--live" });
+    defer gpa.free(live.stdout);
+    defer gpa.free(live.stderr);
+    try expectExitCode(live, 2);
+    try std.testing.expect(std.mem.find(u8, live.stderr, "`--sort` cannot be combined with `--live`") != null);
 }
 
 test "Scenario: Given list json with skip-api when running list then stdout is one JSON document" {

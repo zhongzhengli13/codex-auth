@@ -9,9 +9,10 @@ codex-auth list --live
 codex-auth list --api
 codex-auth list --skip-api
 codex-auth list --json
-codex-auth list --sort weekly-reset
-codex-auth list --sort 5h --asc --json
-codex-auth list --live --sort 5h-reset
+codex-auth list --sort weekly
+codex-auth list --sort 5h.quota --asc
+codex-auth list --sort=weekly.time --desc
+codex-auth list --sort plan.exp
 ```
 
 ## Behavior
@@ -46,31 +47,29 @@ codex-auth list --live --sort 5h-reset
 
 ## Sorting
 
-Use `--sort <key>` or `--sort=<key>` in the table, JSON, or live view.
-Choose one key and optionally override its default direction with `--asc` or `--desc`.
+Use `--sort <key>` or `--sort=<key>` to sort the static table for one invocation.
+Both interactive terminals and redirected output support sorting.
+The optional `--asc` and `--desc` flags require `--sort` and override the default
+direction. Sorting is incompatible with `--live` and `--json`.
 
-| Key | Default order |
-| --- | --- |
-| `account`, `plan` | Default account order or alphabetical plan label, ascending |
-| `plan-exp`, `token-exp` | Soonest future subscription or token expiry first |
-| `credits`, `resets` | Highest credit balance or available reset count first |
-| `5h`, `weekly` | Most remaining quota in that window first |
-| `5h-reset`, `weekly-reset` | Soonest upcoming reset of that window first |
-| `last` | Most recent stored usage update first |
+| Key | Shorthand | Default order |
+| --- | --- | --- |
+| `5h.quota` | `5h` | Highest remaining 5-hour percentage first (descending) |
+| `weekly.quota` | `weekly` | Highest remaining weekly percentage first (descending) |
+| `5h.time` | | Soonest upcoming 5-hour reset first (ascending) |
+| `weekly.time` | | Soonest upcoming weekly reset first (ascending) |
+| `plan` | | Displayed plan label A to Z (ascending) |
+| `plan.exp` | | Soonest future plan expiry first (ascending) |
+| `token.exp` | | Earliest access-token expiry first, including past dates (ascending) |
 
-Ties retain default account order. Missing, invalid and elapsed values follow
-valid values in both directions. A quota window needs a future reset time and
-the matching duration. An API error may replace the displayed value while
-sorting still uses the cached snapshot. Numbers keep their default meaning for
-`switch` and `remove`, including in [JSON](../json-api.md).
-Sorting applies to one invocation.
+Missing or invalid values sort last in both directions. Ties keep the default
+account order. Quota uses the displayed remaining percentage even when the
+reset time is stale. Only future reset times count for `.time`. If a foreground
+refresh fails, the table may show an error while sorting uses the cached snapshot.
 
-In `--live`, press `s` to cycle keys, `r` to reverse direction and `0` to
-restore the grouped view. Press `5` or `w` to select 5-hour or weekly quota.
-Press the same key again to sort by that window's reset time. The footer
-identifies the sort even when a narrow terminal clips reset times. The cursor
-follows the selected account across refreshes. Close the credits rail to
-change the sort.
+Each row keeps its original number for `switch N`, `remove N`, and `alias set N`
+for the same registry snapshot. A sorted table can show numbers such as
+`2, 3, 1`. Sorting never saves a preference or changes selector resolution.
 
 ## Live Reset Credits
 
@@ -105,7 +104,7 @@ When local-only refresh is active, only the active account can be updated from l
   stored timestamp so callers can detect stale snapshots.
 - Remote refresh failures can render row overlays such as `401`, `403`, `TimedOut`, or `MissingAuth`.
 - `LAST` is based on the last stored usage update time and shrinks through the shared header ladder on narrow columns, like every other column (see [docs/dynamic-columns.md](../dynamic-columns.md)).
-- `--json` returns accounts in the same display order and includes the same row numbers shown by the table.
+- `--json` returns accounts in the default display order with their original row numbers.
 - JSON plan values are final product plans; callers do not map backend Team/Business identifiers.
 - JSON usage keeps the displayable snapshot separate from the current invocation's refresh result, so cached values remain visible after refresh failure.
 - Non-fatal warnings are written to stderr and are not JSON fields.

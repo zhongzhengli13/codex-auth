@@ -1,5 +1,4 @@
 const std = @import("std");
-const types = @import("types.zig");
 const app_runtime = @import("../core/runtime.zig");
 const registry = @import("../registry/root.zig");
 const picker = @import("picker.zig");
@@ -299,31 +298,7 @@ pub fn buildSelectableRows(
     return rows;
 }
 
-/// The window shortcuts alternate between remaining quota and reset time.
-pub fn applyListSortKey(sort: *?types.ListSort, ch: u8) bool {
-    switch (ch) {
-        '5', 'w' => {
-            const key: types.SortKey = if (ch == '5') .@"5h" else .weekly;
-            const reset: types.SortKey = if (ch == '5') .@"5h-reset" else .@"weekly-reset";
-            sort.* = types.ListSort.init(if (sort.* != null and sort.*.?.key == key) reset else key);
-        },
-        's' => {
-            const keys = std.meta.tags(types.SortKey);
-            const idx = if (sort.*) |order| (@as(usize, @backingInt(order.key)) + 1) % keys.len else 0;
-            sort.* = types.ListSort.init(keys[idx]);
-        },
-        'r' => {
-            if (sort.* == null) sort.* = types.ListSort.init(.account);
-            sort.*.?.reverse();
-        },
-        '0' => sort.* = null,
-        else => return false,
-    }
-    return true;
-}
-
 pub const RowsCache = struct {
-    sort: ?types.ListSort = null,
     rows: ?row_data.SwitchRows = null,
 
     pub fn deinit(self: *RowsCache, allocator: std.mem.Allocator) void {
@@ -337,18 +312,13 @@ pub const RowsCache = struct {
         self.deinit(allocator);
     }
 
-    pub fn refreshDue(self: *const RowsCache, now: i64) bool {
-        const rows = self.rows orelse return false;
-        return now >= rows.next_change_at;
-    }
-
     pub fn ensure(
         self: *RowsCache,
         allocator: std.mem.Allocator,
         display: selection.SwitchSelectionDisplay,
     ) !*row_data.SwitchRows {
         if (self.rows) |*rows| return rows;
-        self.rows = try row_data.buildListRows(allocator, display.reg, display.usage_overrides, self.sort);
+        self.rows = try row_data.buildSwitchRowsWithUsageOverrides(allocator, display.reg, display.usage_overrides);
         return &self.rows.?;
     }
 

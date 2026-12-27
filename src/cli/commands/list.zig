@@ -18,8 +18,13 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
             if (opts.sort != null) return common.usageErrorResultWithJson(allocator, .list, json_requested, "duplicate `--sort` for `list`.", .{});
             if (inline_sort == null) i += 1;
             const value = inline_sort orelse if (i < args.len) std.mem.sliceTo(args[i], 0) else "";
-            const key = std.meta.stringToEnum(types.SortKey, value) orelse
-                return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires a valid sort key. See `codex-auth list --help`.", .{});
+            const key: types.SortKey = if (std.mem.eql(u8, value, "5h"))
+                .@"5h.quota"
+            else if (std.mem.eql(u8, value, "weekly"))
+                .@"weekly.quota"
+            else
+                std.meta.stringToEnum(types.SortKey, value) orelse
+                    return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` requires a valid sort key. See `codex-auth list --help`.", .{});
             opts.sort = types.ListSort.init(key);
             continue;
         }
@@ -65,6 +70,12 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8) !types.Pa
     }
     if (opts.live and opts.json) {
         return common.usageErrorResultWithJson(allocator, .list, true, "`--live` cannot be combined with `--json`.", .{});
+    }
+    if (opts.sort != null and opts.live) {
+        return common.usageErrorResultWithJson(allocator, .list, json_requested, "`--sort` cannot be combined with `--live`.", .{});
+    }
+    if (opts.sort != null and opts.json) {
+        return common.usageErrorResultWithJson(allocator, .list, true, "`--sort` cannot be combined with `--json`.", .{});
     }
     if (direction) |dir| {
         if (opts.sort) |*sort| {

@@ -304,9 +304,15 @@ const global_cands = [_]Cand{
 
 const list_flags = [_]FlagSpec{
     .{ .name = "--live", .desc = "Open a live-updating table", .conflicts = &.{"--json"} },
-    .{ .name = "--sort", .desc = "Sort accounts by column or quota reset", .value = .choices, .choices = std.meta.fieldNames(types.SortKey) },
-    .{ .name = "--asc", .desc = "Sort in ascending order", .conflicts = &.{"--desc"} },
-    .{ .name = "--desc", .desc = "Sort in descending order", .conflicts = &.{"--asc"} },
+    .{
+        .name = "--sort",
+        .desc = "Sort the static account table",
+        .value = .choices,
+        .choices = &.{ "5h", "5h.quota", "5h.time", "weekly", "weekly.quota", "weekly.time", "plan", "plan.exp", "token.exp" },
+        .conflicts = &.{ "--live", "--json" },
+    },
+    .{ .name = "--asc", .desc = "Sort in ascending order", .conflicts = &.{ "--desc", "--live", "--json" } },
+    .{ .name = "--desc", .desc = "Sort in descending order", .conflicts = &.{ "--asc", "--live", "--json" } },
     .{ .name = "--active", .desc = "Refresh only the active account before rendering" },
     .{ .name = "--api", .desc = "Load usage and account data from APIs", .conflicts = &.{"--skip-api"} },
     .{ .name = "--skip-api", .desc = "Load usage and account data from local data only", .conflicts = &.{"--api"} },

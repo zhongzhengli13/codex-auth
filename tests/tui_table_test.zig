@@ -555,10 +555,12 @@ test "list sorting renders original selectors and independent rows in the plain 
     };
     var buffer: [2048]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    try format.writeAccountsTableForCols(&writer, &reg, false, null, null, .{ .key = .@"weekly-reset", .direction = .asc });
+    const overrides = [_]?[]const u8{ null, "MissingAuth" };
+    try format.writeAccountsTableForCols(&writer, &reg, false, &overrides, null, .{ .key = .@"weekly.time", .direction = .asc });
     const output = writer.buffered();
     const first = std.mem.find(u8, output, " 2 soon(a@example.com)") orelse return error.MissingRow;
     const second = std.mem.find(u8, output, " 1 late(Acme, a@example.com)") orelse return error.MissingRow;
     try std.testing.expect(first < second);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, output, "a@example.com"));
+    try std.testing.expect(std.mem.find(u8, std.mem.sliceTo(output[first..], '\n'), "MissingAuth") != null);
 }

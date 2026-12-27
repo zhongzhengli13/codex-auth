@@ -37,7 +37,7 @@ pub fn writeHelp(
     try writeCommandSummary(out, use_color, "help <command>", "Show command-specific help");
     try writeCommandSummary(out, use_color, "--version, -V", "Show version");
     try writeCommandSummary(out, use_color, "-", "Switch to the previous active account");
-    try writeCommandSummary(out, use_color, "list [--live] [--sort <key> [--asc|--desc]] [--active] [--api|--skip-api] [--json]", "List available accounts");
+    try writeCommandSummary(out, use_color, "list [--live|--json|--sort <key> [--asc|--desc]] [--active] [--api|--skip-api]", "List available accounts");
     try writeCommandSummary(out, use_color, "login [--device-auth]", "Login and add the current account");
     try writeCommandSummary(out, use_color, "import", "Import auth files or rebuild registry");
     try writeCommandDetail(out, use_color, "import <path> [--alias <alias>]");
@@ -163,7 +163,7 @@ fn commandDescriptionForTopic(topic: HelpTopic) []const u8 {
 
 fn commandHelpHasExamples(topic: HelpTopic) bool {
     return switch (topic) {
-        .import_auth, .export_auth, .switch_account, .remove_account, .reset_credits, .alias, .completion, .config, .app => true,
+        .list, .import_auth, .export_auth, .switch_account, .remove_account, .reset_credits, .alias, .completion, .config, .app => true,
         else => false,
     };
 }
@@ -200,7 +200,7 @@ fn writeUsageLines(out: *std.Io.Writer, topic: HelpTopic) !void {
             try out.writeAll("  codex-auth --help\n");
             try out.writeAll("  codex-auth help <command>\n");
         },
-        .list => try out.writeAll("  codex-auth list [--live] [--sort <key> [--asc|--desc]] [--active] [--api|--skip-api] [--json]\n"),
+        .list => try out.writeAll("  codex-auth list [--live|--json|--sort <key> [--asc|--desc]] [--active] [--api|--skip-api]\n"),
         .login => {
             try out.writeAll("  codex-auth login\n");
             try out.writeAll("  codex-auth login --device-auth\n");
@@ -278,15 +278,18 @@ fn writeOptionLines(out: *std.Io.Writer, topic: HelpTopic) !void {
     switch (topic) {
         .list => {
             try out.writeAll("  --live         Open a live-updating table.\n");
-            try out.writeAll("  --sort <key>   Sort by account, plan, plan-exp, credits, resets, 5h, weekly,\n");
-            try out.writeAll("                 5h-reset, weekly-reset, token-exp, or last.\n");
-            try out.writeAll("  --asc, --desc  Override the direction for the selected sort key.\n");
-            try out.writeAll("                 Quotas, credits, reset counts and last usage default to descending.\n");
+            try out.writeAll("  --sort <key>   Sort the static table for this run. Excludes --live and --json.\n");
+            try out.writeAll("                 5h.quota (5h), weekly.quota (weekly)  Remaining quota %, high to low (desc).\n");
+            try out.writeAll("                 5h.time, weekly.time                  Next reset first (asc).\n");
+            try out.writeAll("                 plan                                  Plan label A to Z (asc).\n");
+            try out.writeAll("                 plan.exp                              Next plan expiry first (asc).\n");
+            try out.writeAll("                 token.exp                             Earliest expiry, even past (asc).\n");
+            try out.writeAll("  --asc, --desc  Override the default direction. Requires --sort.\n");
+            try out.writeAll("                 Missing values sort last. Row numbers still work with switch and remove.\n");
             try out.writeAll("  --active       Refresh only the active account before rendering.\n");
             try out.writeAll("  --api          Load usage and account data from APIs.\n");
             try out.writeAll("  --skip-api     Load usage and account data from local data only (may be inaccurate).\n");
             try out.writeAll("  --json         Emit one machine-readable JSON document.\n");
-            try out.writeAll("  Live keys: s cycles sort keys, r reverses, 0 clears. Use 5/w for quota, twice for reset time.\n");
         },
         .login => {
             try out.writeAll("  --device-auth   Run `codex login --device-auth` before adding the account.\n");
@@ -379,6 +382,10 @@ fn writeExampleLines(out: *std.Io.Writer, topic: HelpTopic) !void {
             try out.writeAll("  codex-auth list --live\n");
             try out.writeAll("  codex-auth list --api\n");
             try out.writeAll("  codex-auth list --skip-api\n");
+            try out.writeAll("  codex-auth list --sort weekly\n");
+            try out.writeAll("  codex-auth list --sort 5h.quota --asc\n");
+            try out.writeAll("  codex-auth list --sort=weekly.time --desc\n");
+            try out.writeAll("  codex-auth list --sort plan.exp\n");
         },
         .login => {
             try out.writeAll("  codex-auth login\n");

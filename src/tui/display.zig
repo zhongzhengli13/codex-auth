@@ -1,6 +1,7 @@
 const std = @import("std");
 const registry = @import("../registry/root.zig");
 const types = @import("../cli/types.zig");
+const localtime = @import("../time/localtime.zig");
 
 pub const DisplayRow = struct {
     account_index: ?usize,
@@ -126,7 +127,6 @@ const ColumnSort = struct {
         const a = &self.reg.accounts.items[lhs.account_index.?];
         const b = &self.reg.accounts.items[rhs.account_index.?];
         const order = switch (self.sort.key) {
-            .account => std.math.order(lhs.number, rhs.number),
             .plan => blk: {
                 const left = planLabel(a) orelse return false;
                 const right = planLabel(b) orelse return true;
@@ -147,44 +147,36 @@ const ColumnSort = struct {
         return if (plan == .unknown) null else registry.planLabel(plan);
     }
 
-    fn value(self: ColumnSort, rec: *const registry.AccountRecord) ?f64 {
+    fn value(self: ColumnSort, rec: *const registry.AccountRecord) ?i64 {
         switch (self.sort.key) {
-            .account, .plan => unreachable,
-            .@"plan-exp" => return self.future(rec.plan_expires_at),
-            .@"token-exp" => return self.future(rec.access_token_expires_at),
-            .last => {
-                const at = rec.last_usage_at orelse return null;
-                return if (at > 0 and at <= self.now) @floatFromInt(at) else null;
-            },
-            .credits => {
-                const credits = (rec.last_usage orelse return null).credits orelse return null;
-                if (credits.unlimited) return std.math.inf(f64);
-                const balance = credits.balance orelse return null;
-                const amount = std.fmt.parseFloat(f64, std.mem.trim(u8, balance, " \t\r\n")) catch return null;
-                return if (std.math.isFinite(amount)) amount else null;
-            },
-            .resets => {
-                const count = (rec.last_usage orelse return null).availableResetCount() orelse return null;
-                return if (count >= 0) @floatFromInt(count) else null;
-            },
-            .@"5h", .weekly, .@"5h-reset", .@"weekly-reset" => {
-                const short = self.sort.key == .@"5h" or self.sort.key == .@"5h-reset";
+            .plan => unreachable,
+            .@"plan.exp" => return renderableTimestamp(self.future(rec.plan_expires_at)),
+            .@"token.exp" => return renderableTimestamp(rec.access_token_expires_at),
+            .@"5h.quota", .@"weekly.quota", .@"5h.time", .@"weekly.time" => {
+                const short = self.sort.key == .@"5h.quota" or self.sort.key == .@"5h.time";
                 const minutes: i64 = if (short) 300 else 10080;
                 const window = registry.resolveRateWindow(rec.last_usage, minutes, short) orelse return null;
-                // The table tolerates legacy fallback slots. A known weekly
-                // window must never supply a five-hour sort value or vice versa.
+                // A fallback slot may hold the other window.
                 if (window.window_minutes != minutes) return null;
-                const reset = self.future(window.resets_at) orelse return null;
-                if (self.sort.key == .@"5h-reset" or self.sort.key == .@"weekly-reset") return reset;
+                if (self.sort.key == .@"5h.time" or self.sort.key == .@"weekly.time")
+                    return self.future(window.resets_at);
+
+                // A stale window still displays its last measured quota.
                 if (!std.math.isFinite(window.used_percent) or window.used_percent < 0 or window.used_percent > 100) return null;
-                return @floatFromInt(registry.measuredRemainingPercent(window).?);
+                return registry.measuredRemainingPercent(window);
             },
         }
     }
 
-    fn future(self: ColumnSort, timestamp: ?i64) ?f64 {
+    fn future(self: ColumnSort, timestamp: ?i64) ?i64 {
         const at = timestamp orelse return null;
-        return if (at > 0 and at > self.now) @floatFromInt(at) else null;
+        return if (at > 0 and at > self.now) at else null;
+    }
+
+    fn renderableTimestamp(timestamp: ?i64) ?i64 {
+        const at = timestamp orelse return null;
+        var tm: localtime.struct_tm = undefined;
+        return if (localtime.compat(at, &tm)) at else null;
     }
 };
 

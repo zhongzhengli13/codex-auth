@@ -287,7 +287,7 @@ test "Scenario: Given a grouped apikey account with an account name when buildin
     try std.testing.expectEqualStrings("sk-zzzaa***bbcc", rows.rows[2].account_cell);
 }
 
-test "list reset sort keeps account numbers while ordering upcoming resets" {
+test "list sorting keeps account numbers while ordering upcoming weekly resets" {
     const gpa = std.testing.allocator;
     var reg = makeRegistry();
     defer reg.deinit(gpa);
@@ -323,7 +323,7 @@ test "list reset sort keeps account numbers while ordering upcoming resets" {
         .plan_type = null,
     };
 
-    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly-reset", .direction = .asc }, .now = 100 });
+    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly.time", .direction = .asc }, .now = 100 });
     defer display.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 5), display.rows.len);
     try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4 }, display.selectable_row_indices);
@@ -333,15 +333,6 @@ test "list reset sort keeps account numbers while ordering upcoming resets" {
     }
     try std.testing.expectEqualStrings("soon(a@example.com)", display.rows[0].account_cell);
     try std.testing.expectEqualStrings("late(Acme, a@example.com)", display.rows[2].account_cell);
-
-    const results = @import("codex_auth").workflows.results;
-    var result = try results.buildListResultWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly-reset", .direction = .asc }, .now = 100 });
-    defer result.deinit(gpa);
-    try std.testing.expectEqual(display.rows.len, result.accounts.len);
-    for (result.accounts, display.rows) |account, row| {
-        try std.testing.expectEqual(row.number, account.number);
-        try std.testing.expectEqualStrings(reg.accounts.items[row.account_index.?].account_key, account.account_key);
-    }
 }
 
 fn expectOrder(reg: *const registry.Registry, key: types.SortKey, direction: types.SortDirection, numbers: []const usize) !void {
@@ -351,51 +342,56 @@ fn expectOrder(reg: *const registry.Registry, key: types.SortKey, direction: typ
     for (display.rows, numbers) |row, number| try std.testing.expectEqual(number, row.number);
 }
 
-test "list sorting keeps stale, invalid and missing values last in both directions" {
+test "list sorting applies the column rules in both directions with stable ties and missing rows last" {
     const gpa = std.testing.allocator;
     var reg = makeRegistry();
     defer reg.deinit(gpa);
     try appendAccount(gpa, &reg, "a::1", "a@example.com", "", .plus);
     try appendAccount(gpa, &reg, "b::2", "b@example.com", "", .business);
     try appendAccount(gpa, &reg, "c::3", "c@example.com", "", .plus);
-    try appendAccount(gpa, &reg, "d::4", "d@example.com", "", .plus);
+    try appendAccount(gpa, &reg, "d::4", "d@example.com", "", .unknown);
+    try appendAccount(gpa, &reg, "e::5", "e@example.com", "", .plus);
+    reg.accounts.items[4].plan = null;
 
     for (reg.accounts.items[0..3], 0..) |*rec, i| {
-        const five = [_]i64{ 300, 150, 100 };
-        const week = [_]i64{ 500, 600, 0 };
-        const balances = [_][]const u8{ "9.9", "10.1", "NaN" };
+        const five = [_]?i64{ 300, 150, null };
+        const week = [_]i64{ 500, 600, 100 };
         rec.last_usage = .{
             .primary = .{ .used_percent = if (i == 1) 80 else 10, .window_minutes = 300, .resets_at = five[i] },
             .secondary = .{ .used_percent = if (i == 1) 5 else 60, .window_minutes = 10080, .resets_at = week[i] },
-            .credits = .{ .has_credits = true, .unlimited = false, .balance = try gpa.dupe(u8, balances[i]) },
-            .reset_credits = if (i == 0) 0 else if (i == 1) 2 else null,
+            .credits = null,
             .plan_type = null,
         };
         rec.plan_expires_at = week[i];
-        rec.access_token_expires_at = five[i];
-        rec.last_usage_at = if (i == 0) 60 else if (i == 1) 90 else 110;
+        rec.access_token_expires_at = if (i == 2) 90 else five[i];
     }
-    for ([_]types.SortKey{ .@"weekly-reset", .@"plan-exp" }) |key| {
-        try expectOrder(&reg, key, .asc, &.{ 1, 2, 3, 4 });
-        try expectOrder(&reg, key, .desc, &.{ 2, 1, 3, 4 });
+    // The largest remaining weekly quota belongs to a stale window.
+    reg.accounts.items[2].last_usage.?.secondary.?.used_percent = 0;
+    const cases = [_]struct { key: types.SortKey, asc: [5]usize, desc: [5]usize }{
+        .{ .key = .@"5h.quota", .asc = .{ 2, 1, 3, 4, 5 }, .desc = .{ 1, 3, 2, 4, 5 } },
+        .{ .key = .@"weekly.quota", .asc = .{ 1, 2, 3, 4, 5 }, .desc = .{ 3, 2, 1, 4, 5 } },
+        .{ .key = .@"5h.time", .asc = .{ 2, 1, 3, 4, 5 }, .desc = .{ 1, 2, 3, 4, 5 } },
+        .{ .key = .@"weekly.time", .asc = .{ 1, 2, 3, 4, 5 }, .desc = .{ 2, 1, 3, 4, 5 } },
+        .{ .key = .plan, .asc = .{ 2, 1, 3, 4, 5 }, .desc = .{ 1, 3, 2, 4, 5 } },
+        .{ .key = .@"plan.exp", .asc = .{ 1, 2, 3, 4, 5 }, .desc = .{ 2, 1, 3, 4, 5 } },
+        .{ .key = .@"token.exp", .asc = .{ 3, 2, 1, 4, 5 }, .desc = .{ 1, 2, 3, 4, 5 } },
+    };
+    for (cases) |case| {
+        try expectOrder(&reg, case.key, .asc, &case.asc);
+        try expectOrder(&reg, case.key, .desc, &case.desc);
     }
-    try expectOrder(&reg, .@"5h", .desc, &.{ 1, 2, 3, 4 });
-    try expectOrder(&reg, .@"5h", .asc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .weekly, .desc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .@"5h-reset", .asc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .@"token-exp", .desc, &.{ 1, 2, 3, 4 });
-    try expectOrder(&reg, .credits, .desc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .credits, .asc, &.{ 1, 2, 3, 4 });
-    reg.accounts.items[0].last_usage.?.credits.?.unlimited = true;
-    try expectOrder(&reg, .credits, .desc, &.{ 1, 2, 3, 4 });
+    // Fallback slots containing the other duration cannot supply a sort value.
     reg.accounts.items[0].last_usage.?.primary.?.window_minutes = 10080;
-    try expectOrder(&reg, .@"5h-reset", .desc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .resets, .desc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .last, .desc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .plan, .asc, &.{ 2, 1, 3, 4 });
-    try expectOrder(&reg, .account, .desc, &.{ 4, 3, 2, 1 });
-    reg.accounts.items[1].plan = .unknown;
-    try expectOrder(&reg, .plan, .desc, &.{ 1, 3, 4, 2 });
+    reg.accounts.items[2].last_usage.?.secondary.?.window_minutes = 300;
+    try expectOrder(&reg, .@"5h.time", .asc, &.{ 2, 1, 3, 4, 5 });
+    try expectOrder(&reg, .@"weekly.time", .desc, &.{ 2, 1, 3, 4, 5 });
+    try expectOrder(&reg, .@"weekly.quota", .desc, &.{ 2, 1, 3, 4, 5 });
+    reg.accounts.items[2].last_usage.?.primary.?.used_percent = 101;
+    try expectOrder(&reg, .@"5h.quota", .desc, &.{ 2, 1, 3, 4, 5 });
+    reg.accounts.items[0].plan_expires_at = std.math.maxInt(i64);
+    reg.accounts.items[0].access_token_expires_at = std.math.maxInt(i64);
+    try expectOrder(&reg, .@"plan.exp", .desc, &.{ 2, 1, 3, 4, 5 });
+    try expectOrder(&reg, .@"token.exp", .desc, &.{ 2, 3, 1, 4, 5 });
 }
 
 test "list sorting keeps grouped fallback ordinals and masked API keys" {
@@ -405,7 +401,7 @@ test "list sorting keeps grouped fallback ordinals and masked API keys" {
     try appendAccount(gpa, &reg, "u::1", "a@example.com", "", .business);
     try appendAccount(gpa, &reg, "u::2", "a@example.com", "", .business);
     try appendApiKeyAccount(gpa, &reg, "apikey::one::abcde123456789", "a@example.com");
-    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .account, .direction = .asc } });
+    var display = try display_rows.buildDisplayRowsWithOrder(gpa, &reg, null, .{ .sort = .{ .key = .@"weekly.time", .direction = .asc } });
     defer display.deinit(gpa);
     try std.testing.expectEqualStrings("Business #1(a@example.com)", display.rows[0].account_cell);
     try std.testing.expectEqualStrings("Business #2(a@example.com)", display.rows[1].account_cell);

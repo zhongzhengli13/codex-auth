@@ -1,7 +1,6 @@
 const std = @import("std");
 const app_runtime = @import("../core/runtime.zig");
 const display_rows = @import("../tui/display.zig");
-const types = @import("types.zig");
 const rate_limit = @import("../tui/rate_limit.zig");
 const registry = @import("../registry/root.zig");
 const localtime = @import("../time/localtime.zig");
@@ -19,7 +18,6 @@ pub const SwitchWidths = struct {
 
 pub const SwitchRow = struct {
     account_index: ?usize,
-    number: usize = 0,
     account: []u8,
     plan: []const u8,
     rate_5h: []u8,
@@ -42,7 +40,6 @@ pub const SwitchRows = struct {
     items: []SwitchRow,
     selectable_row_indices: []usize,
     widths: SwitchWidths,
-    next_change_at: i64 = std.math.maxInt(i64),
 
     pub fn deinit(self: *SwitchRows, allocator: std.mem.Allocator) void {
         for (self.items) |*row| row.deinit(allocator);
@@ -105,17 +102,7 @@ pub fn buildSwitchRowsWithUsageOverrides(
     reg: *registry.Registry,
     usage_overrides: ?[]const ?[]const u8,
 ) !SwitchRows {
-    return buildListRows(allocator, reg, usage_overrides, null);
-}
-
-pub fn buildListRows(
-    allocator: std.mem.Allocator,
-    reg: *registry.Registry,
-    usage_overrides: ?[]const ?[]const u8,
-    sort: ?types.ListSort,
-) !SwitchRows {
-    const now = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds();
-    var display = try display_rows.buildDisplayRowsWithOrder(allocator, reg, null, .{ .sort = sort, .now = now });
+    var display = try display_rows.buildDisplayRows(allocator, reg, null);
     defer display.deinit(allocator);
     var rows = try allocator.alloc(SwitchRow, display.rows.len);
     var widths = SwitchWidths{
@@ -125,33 +112,19 @@ pub fn buildListRows(
         .rate_week = "WEEKLY".len,
         .last = "LAST".len,
     };
-    var next_change_at: i64 = std.math.maxInt(i64);
+    const now = std.Io.Timestamp.now(app_runtime.io(), .real).toSeconds();
     for (display.rows, 0..) |display_row, i| {
         if (display_row.account_index) |account_idx| {
             const rec = reg.accounts.items[account_idx];
             const plan = display_rows.displayPlan(&rec);
             const rate_5h = registry.resolveRateWindow(rec.last_usage, 300, true);
             const rate_week = registry.resolveRateWindow(rec.last_usage, 10080, false);
-            // Expirations can change the visible order between refreshes,
-            // even when no new usage snapshot arrives.
-            const deadlines = [_]?i64{
-                if (rate_5h) |window| window.resets_at else null,
-                if (rate_week) |window| window.resets_at else null,
-                rec.plan_expires_at,
-                rec.access_token_expires_at,
-                rec.last_usage_at,
-            };
-            for (deadlines) |deadline| {
-                const at = deadline orelse continue;
-                if (at > now) next_change_at = @min(next_change_at, at);
-            }
             const usage_override = usageOverrideForAccount(usage_overrides, account_idx);
             const rate_5h_str = try usageCellTextAlloc(allocator, rate_5h, usage_override);
             const rate_week_str = try usageCellTextAlloc(allocator, rate_week, usage_override);
             const last = try timefmt.formatRelativeTimeOrDashAlloc(allocator, rec.last_usage_at, now);
             rows[i] = .{
                 .account_index = account_idx,
-                .number = display_row.number,
                 .account = try allocator.dupe(u8, display_row.account_cell),
                 .plan = plan,
                 .rate_5h = rate_5h_str,
@@ -189,7 +162,6 @@ pub fn buildListRows(
         .items = rows,
         .selectable_row_indices = try allocator.dupe(usize, display.selectable_row_indices),
         .widths = widths,
-        .next_change_at = next_change_at,
     };
 }
 
@@ -295,17 +267,29 @@ pub fn formatCompactTimestampAlloc(allocator: std.mem.Allocator, timestamp: ?i64
     return compact;
 }
 
+const available_status = "available";
+
 /// `N` from the persisted `reset_credits` count, plus the earliest expiry among
 /// the available cards in local `MM-DD` form (omitted when unknown). The count
 /// falls back to the persisted card list so plain and live cells agree.
 pub fn resetCreditsCellAlloc(allocator: std.mem.Allocator, usage: ?registry.RateLimitSnapshot) ![]u8 {
     const snapshot = usage orelse return allocator.print("-", .{});
-    const value = snapshot.availableResetCount() orelse return allocator.print("-", .{});
+    var count: ?i64 = snapshot.reset_credits;
+    if (count == null) {
+        if (snapshot.reset_credit) |cards| {
+            var derived: i64 = 0;
+            for (cards) |card| {
+                if (std.mem.eql(u8, card.status, available_status)) derived += 1;
+            }
+            count = derived;
+        }
+    }
+    const value = count orelse return allocator.print("-", .{});
     if (value == 0) return allocator.print("0", .{});
     var earliest: ?i64 = null;
     if (snapshot.reset_credit) |cards| {
         for (cards) |card| {
-            if (!std.mem.eql(u8, card.status, registry.RateLimitSnapshot.available_status)) continue;
+            if (!std.mem.eql(u8, card.status, available_status)) continue;
             if (timestamp_iso.parseIso8601(card.expires_at orelse "")) |epoch| {
                 if (earliest == null or epoch < earliest.?) earliest = epoch;
             }

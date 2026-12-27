@@ -5,21 +5,17 @@ pub const ApiMode = enum {
 };
 
 pub const SortKey = enum {
-    account,
+    @"5h.quota",
+    @"5h.time",
+    @"weekly.quota",
+    @"weekly.time",
     plan,
-    @"plan-exp",
-    credits,
-    resets,
-    @"5h",
-    weekly,
-    @"5h-reset",
-    @"weekly-reset",
-    @"token-exp",
-    last,
+    @"plan.exp",
+    @"token.exp",
 
     pub fn defaultDirection(self: SortKey) SortDirection {
         return switch (self) {
-            .credits, .resets, .@"5h", .weekly, .last => .desc,
+            .@"5h.quota", .@"weekly.quota" => .desc,
             else => .asc,
         };
     }
@@ -33,10 +29,6 @@ pub const ListSort = struct {
 
     pub fn init(key: SortKey) ListSort {
         return .{ .key = key, .direction = key.defaultDirection() };
-    }
-
-    pub fn reverse(self: *ListSort) void {
-        self.direction = if (self.direction == .asc) .desc else .asc;
     }
 };
 
